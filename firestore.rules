@@ -1,0 +1,289 @@
+rules_version = '2';
+
+/**
+ * Lumen LMS — Firestore security rules.
+ *
+ * These are written against the queries the app actually issues. If you
+ * tighten a rule, check the matching service in src/services/ first: a `list`
+ * rule only passes when the *query* provably satisfies it, so a stricter rule
+ * silently breaks the page rather than filtering it.
+ *
+ * BOOTSTRAP — creating the first admin:
+ * The `users` create rule below refuses any document with role 'admin', so an
+ * account cannot promote itself. That means the first administrator has to be
+ * written from outside the rules. Create the document by hand in the Firebase
+ * console (console writes bypass rules entirely) using the uid of the auth
+ * account, with role: "admin". Every later admin can then be promoted from the
+ * running app at /admin/users.
+ *
+ * KNOWN LIMIT — read this before shipping to real users:
+ * This is a client-only app with no trusted server. Points are credited by the
+ * browser (services/points.ts) and enrollments are created by the browser
+ * (services/enrollments.ts), so a determined student can grant themselves
+ * points or course access by calling the SDK directly from the console. Rules
+ * constrain the *shape* of those writes, not the intent behind them. Closing
+ * that hole requires moving purchase(), setLectureComplete() and adjustPoints()
+ * into Cloud Functions and denying direct client writes to `pointsLedger`,
+ * `transactions`, `enrollments`, and the `points` field on `users`.
+ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ----------------------------------------------------------- helpers */
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function hasProfile() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(uid()));
+    }
+
+    function me() {
+      return get(/databases/$(database)/documents/users/$(uid())).data;
+    }
+
+    function hasRole(role) {
+      return hasProfile() && me().role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    /** Suspended accounts keep read access but lose the ability to write. */
+    function isActive() {
+      return hasProfile() && me().status != 'suspended';
+    }
+
+    /** True when an update touches nothing outside `keys`. */
+    function touchesOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function unchanged(key) {
+      return request.resource.data[key] == resource.data[key];
+    }
+
+    /* ------------------------------------------------------------- users */
+    // Public read: the instructor directory and course pages render author
+    // cards for signed-out visitors. This exposes the `email` field — if that
+    // matters to you, move email into a private subcollection.
+    match /users/{userId} {
+      allow get, list: if true;
+
+      // Self-registration never lands straight in an admin role. Admins may
+      // provision any account — /admin/users needs this.
+      allow create: if isAdmin()
+                    || (signedIn()
+                        && userId == uid()
+                        && request.resource.data.role in ['student', 'instructor']
+                        && request.resource.data.status in ['active', 'pending']
+                        && request.resource.data.points is int
+                        && request.resource.data.points >= 0);
+
+      // Owners edit their profile; role, email, status and join date are
+      // administrator territory. `points` stays writable by the owner because
+      // checkout and course completion adjust it from the client.
+      allow update: if isAdmin()
+                    || (isActive()
+                        && userId == uid()
+                        && unchanged('role')
+                        && unchanged('email')
+                        && unchanged('status')
+                        && unchanged('createdAt'));
+
+      allow delete: if isAdmin();
+    }
+
+    /* ----------------------------------------------------------- courses */
+    // Public read covers the catalog, course detail, and the instructor
+    // profile page. Note that InstructorProfile queries every course by
+    // instructorId and filters drafts client-side, so a published-only read
+    // rule would break that page. See the note at the bottom of this file.
+    match /courses/{courseId} {
+      allow get, list: if true;
+
+      allow create: if isActive()
+                    && (isAdmin()
+                        || (hasRole('instructor')
+                            && request.resource.data.instructorId == uid()));
+
+      allow update: if isAdmin()
+                    // The owning instructor may edit anything on their course.
+                    || (isActive() && resource.data.instructorId == uid())
+                    // Anonymous view counter — bumpViews() in services/courses.ts.
+                    || touchesOnly(['views'])
+                    // Denormalised aggregates written by checkout and reviews.
+                    || (isActive() && touchesOnly(['enrollmentCount', 'updatedAt']))
+                    || (isActive() && touchesOnly(['ratingSum', 'ratingCount', 'updatedAt']));
+
+      allow delete: if isAdmin()
+                    || (isActive() && resource.data.instructorId == uid());
+    }
+
+    /* ------------------------------------------------------- enrollments */
+    // Readable by the student who owns it, the instructor teaching it, or an
+    // admin. Queries filtered by studentId or instructorId satisfy this;
+    // listEnrollmentsForCourse() only works for admins.
+    match /enrollments/{enrollmentId} {
+      allow read: if isAdmin()
+                  || (signedIn() && resource.data.studentId == uid())
+                  || (signedIn() && resource.data.instructorId == uid());
+
+      allow create: if isAdmin()
+                    || (isActive()
+                        && request.resource.data.studentId == uid()
+                        && request.resource.data.progress == 0
+                        && request.resource.data.pointsAwarded == false);
+
+      // Students update their own progress; the student and course a row
+      // points at can never be swapped out from under it.
+      allow update: if isAdmin()
+                    || (isActive()
+                        && resource.data.studentId == uid()
+                        && unchanged('studentId')
+                        && unchanged('courseId')
+                        && unchanged('instructorId'));
+
+      allow delete: if isAdmin();
+    }
+
+    /* ------------------------------------------------------ transactions */
+    // Append-only ledger of sales. Nobody edits a transaction after the fact.
+    match /transactions/{transactionId} {
+      allow read: if isAdmin()
+                  || (signedIn() && resource.data.studentId == uid())
+                  || (signedIn() && resource.data.instructorId == uid());
+
+      allow create: if isAdmin()
+                    || (isActive() && request.resource.data.studentId == uid());
+
+      allow update, delete: if isAdmin();
+    }
+
+    /* ------------------------------------------------------ pointsLedger */
+    // Also append-only: the running balance lives on the user document, and
+    // these rows are the audit trail explaining how it got there.
+    match /pointsLedger/{entryId} {
+      allow read: if isAdmin()
+                  || (signedIn() && resource.data.studentId == uid());
+
+      allow create: if isAdmin()
+                    || (isActive() && request.resource.data.studentId == uid());
+
+      allow update, delete: if isAdmin();
+    }
+
+    /* ----------------------------------------------------------- reviews */
+    // Public read — course and instructor pages show reviews to signed-out
+    // visitors, and listReviewsForTarget() returns hidden rows for the client
+    // to filter, so hidden reviews are readable by design.
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+
+      // Students review as themselves; admins may also write on their behalf
+      // (moderation fixes).
+      allow create: if isAdmin()
+                    || (isActive()
+                        && request.resource.data.studentId == uid()
+                        && request.resource.data.rating is int
+                        && request.resource.data.rating >= 1
+                        && request.resource.data.rating <= 5
+                        && request.resource.data.hidden == false);
+
+      allow update: if isAdmin()
+                    // The instructor being reviewed may only add a reply.
+                    || (isActive()
+                        && resource.data.instructorId == uid()
+                        && touchesOnly(['reply', 'repliedAt']));
+
+      allow delete: if isAdmin();
+    }
+
+    /* ----------------------------------------------------- conversations */
+    // Doc id is the sorted uid pair, so both sides resolve the same thread.
+    match /conversations/{conversationId} {
+      allow read: if signedIn() && uid() in resource.data.participantIds;
+
+      // A participant opens their own thread; an admin may create one for two
+      // other people (support interventions).
+      allow create: if isAdmin()
+                    || (isActive()
+                        && uid() in request.resource.data.participantIds
+                        && request.resource.data.participantIds.size() == 2);
+
+      // Participants update lastMessage, unread counters and typing stamps.
+      // The participant list itself is frozen for them; admins may repair a
+      // thread outright.
+      allow update: if isAdmin()
+                    || (signedIn()
+                        && uid() in resource.data.participantIds
+                        && unchanged('participantIds'));
+
+      allow delete: if isAdmin();
+    }
+
+    /* ---------------------------------------------------------- messages */
+    match /messages/{messageId} {
+      function convo(id) {
+        return get(/databases/$(database)/documents/conversations/$(id)).data;
+      }
+
+      allow read: if signedIn()
+                  && uid() in convo(resource.data.conversationId).participantIds;
+
+      allow create: if isAdmin()
+                    || (isActive()
+                        && request.resource.data.senderId == uid()
+                        && uid() in convo(request.resource.data.conversationId).participantIds);
+
+      // Read receipts only — participants can never edit message text.
+      allow update: if isAdmin()
+                    || (signedIn()
+                        && uid() in convo(resource.data.conversationId).participantIds
+                        && touchesOnly(['readBy']));
+
+      allow delete: if isAdmin();
+    }
+
+    /* ---------------------------------------------------------- settings */
+    // AuthContext watches this before anyone signs in, so it must be public.
+    match /settings/{document} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    /* ------------------------------------------------------------ deny-all */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
+/**
+ * OPTIONAL HARDENING — hide unpublished courses from the public.
+ *
+ * Replace the `courses` read rule with:
+ *
+ *   allow get, list: if resource.data.status == 'published'
+ *                       && resource.data.moderation == 'approved'
+ *                    || isAdmin()
+ *                    || (signedIn() && resource.data.instructorId == uid());
+ *
+ * That change requires one edit in src/services/courses.ts, because
+ * listCoursesByInstructor() currently fetches drafts and filters them in
+ * memory. Push the filter into the query so it satisfies the rule:
+ *
+ *   const constraints = [where('instructorId', '==', instructorId)]
+ *   if (onlyPublic) {
+ *     constraints.push(where('status', '==', 'published'))
+ *     constraints.push(where('moderation', '==', 'approved'))
+ *   }
+ *
+ * Without that edit the public instructor profile page returns nothing.
+ */

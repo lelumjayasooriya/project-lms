@@ -1,0 +1,97 @@
+@import 'tailwindcss';
+
+/* ------------------------------------------------------------------
+   Lumen design tokens — white / red / black only, plus neutral grays.
+   Brand red is #d01128: 6.0:1 against white, so it is safe for body
+   text and for white text sitting on top of it.
+   ------------------------------------------------------------------ */
+@theme {
+  --color-ink: #0a0a0a;
+  --color-ink-soft: #17181a;
+  --color-ink-muted: #2a2c30;
+
+  --color-brand: #d01128;
+  --color-brand-dark: #a20d1f;
+  --color-brand-bright: #ef1f38;
+  --color-brand-tint: #fdeef0;
+  --color-brand-tint-strong: #fbd8dd;
+
+  --color-paper: #ffffff;
+  --color-paper-soft: #fafafa;
+  --color-paper-sunk: #f4f4f5;
+
+  --font-sans:
+    'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
+    sans-serif;
+  /* Literary display face for the library identity — headings only. */
+  --font-display: 'Fraunces', 'Iowan Old Style', Georgia, 'Times New Roman', serif;
+
+  --radius-card: 16px;
+
+  --shadow-soft: 0 1px 2px rgb(10 10 10 / 0.04), 0 4px 16px rgb(10 10 10 / 0.06);
+  --shadow-lift: 0 2px 4px rgb(10 10 10 / 0.05), 0 12px 32px rgb(10 10 10 / 0.12);
+  --shadow-brand: 0 8px 24px rgb(208 17 40 / 0.28);
+
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-shimmer: shimmer 1.4s infinite linear;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* One visible focus treatment for every interactive element. */
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand;
+  }
+
+  ::selection {
+    @apply bg-brand text-white;
+  }
+}
+
+@layer utilities {
+  .skeleton {
+    background-image: linear-gradient(
+      90deg,
+      var(--color-paper-sunk) 25%,
+      #ebebed 50%,
+      var(--color-paper-sunk) 75%
+    );
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #d4d4d8 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
