@@ -43,7 +43,12 @@ export function Protected({ allow, children }: { allow?: Role[]; children: React
 /** Sends an already-signed-in user away from the login/signup pages. */
 export function GuestOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
+  const { state } = useLocation()
   if (loading) return <PageLoader />
-  if (user) return <Navigate to={HOME_FOR_ROLE[user.role]} replace />
+  // This redirect can beat the login form's own, so it must honour `from` too.
+  if (user) {
+    const from = (state as { from?: string } | null)?.from
+    return <Navigate to={from ?? HOME_FOR_ROLE[user.role]} replace />
+  }
   return <>{children}</>
 }

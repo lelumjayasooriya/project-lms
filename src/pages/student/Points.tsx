@@ -15,6 +15,8 @@ const REASON_LABELS: Record<PointsEntry['reason'], string> = {
   redemption: 'Redeemed',
   'admin-adjustment': 'Adjusted by admin',
   'signup-bonus': 'Welcome bonus',
+  expiry: 'Expired',
+  refund: 'Refunded',
 }
 
 export default function Points() {
@@ -43,7 +45,7 @@ export default function Points() {
 
   const totals = useMemo(() => {
     const earned = entries.filter((e) => e.delta > 0).reduce((s, e) => s + e.delta, 0)
-    const spent = entries.filter((e) => e.delta < 0).reduce((s, e) => s + Math.abs(e.delta), 0)
+    const spent = entries.filter((e) => e.reason === 'redemption').reduce((s, e) => s + Math.abs(e.delta), 0)
     return { earned, spent }
   }, [entries])
 

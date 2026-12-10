@@ -23,6 +23,8 @@ import { Curriculum } from '../components/course/Curriculum'
 import { MediaPlayer } from '../components/course/MediaPlayer'
 import { RatingBreakdown, ReviewForm, ReviewList } from '../components/course/Reviews'
 import { CourseCard } from '../components/course/CourseCard'
+import { WishlistButton } from '../components/course/WishlistButton'
+import { usePageTitle } from '../lib/usePageTitle'
 import {
   Avatar,
   Badge,
@@ -39,6 +41,8 @@ export default function CourseDetail() {
   const { courseId } = useParams<{ courseId: string }>()
   const navigate = useNavigate()
   const { user, settings } = useAuth()
+  const userId = user?.id
+  const userRole = user?.role
   const { toast } = useToast()
 
   const [course, setCourse] = useState<Course | null>(null)
@@ -49,13 +53,14 @@ export default function CourseDetail() {
   const [loading, setLoading] = useState(true)
   const [preview, setPreview] = useState<Lecture | null>(null)
   const [showPromo, setShowPromo] = useState(false)
+  usePageTitle(course?.title ?? '')
 
   useEffect(() => {
     if (!courseId) return
     let alive = true
     setLoading(true)
     ;(async () => {
-      const c = await getCourse(courseId)
+      const c = await getCourse(courseId).catch(() => null)
       if (!alive) return
       setCourse(c)
       setLoading(false)
@@ -79,11 +84,11 @@ export default function CourseDetail() {
   }, [courseId])
 
   useEffect(() => {
-    if (!user || user.role !== 'student' || !courseId) return setEnrollment(null)
-    getEnrollment(user.id, courseId)
+    if (!userId || userRole !== 'student' || !courseId) return setEnrollment(null)
+    getEnrollment(userId, courseId)
       .then(setEnrollment)
       .catch(() => setEnrollment(null))
-  }, [user, courseId])
+  }, [userId, userRole, courseId])
 
   const accessible = useMemo(
     () => (course ? accessibleLectureIds(course, enrollment) : new Set<string>()),
@@ -152,7 +157,11 @@ export default function CourseDetail() {
   }
 
   function onLectureClick(lecture: Lecture, locked: boolean) {
-    if (!locked || lecture.isFree) {
+    if (enrollment && !locked) {
+      navigate(`/learn/${courseId}/player?lecture=${lecture.id}`)
+      return
+    }
+    if (lecture.isFree && lecture.kind !== 'quiz' && lecture.kind !== 'assignment') {
       setPreview(lecture)
       return
     }
@@ -308,10 +317,13 @@ export default function CourseDetail() {
                   />
                 </ul>
 
-                <Button variant="secondary" fullWidth className="mt-4" onClick={messageInstructor}>
-                  <Icon name="chat" size={16} />
-                  Message the instructor
-                </Button>
+                <div className="mt-4 flex items-center gap-2">
+                  <Button variant="secondary" fullWidth onClick={messageInstructor}>
+                    <Icon name="chat" size={16} />
+                    Message the instructor
+                  </Button>
+                  <WishlistButton courseId={course.id} />
+                </div>
               </div>
             </div>
           </aside>

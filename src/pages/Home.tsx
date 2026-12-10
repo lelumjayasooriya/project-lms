@@ -5,7 +5,6 @@ import type { Course, UserProfile } from '../lib/types'
 import { listFeatured, listPublicCourses } from '../services/courses'
 import { listInstructors } from '../services/users'
 import { listAllReviews } from '../services/reviews'
-import { CATEGORIES } from '../lib/constants'
 import { averageRating, formatCompact, formatMoney } from '../lib/utils'
 import { cldThumb } from '../lib/cloudinary'
 import { CourseCard } from '../components/course/CourseCard'
@@ -31,7 +30,7 @@ import { useAuth } from '../context/AuthContext'
  */
 export default function Home() {
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, settings } = useAuth()
   const [featured, setFeatured] = useState<Course[]>([])
   const [allCourses, setAllCourses] = useState<Course[]>([])
   const [instructors, setInstructors] = useState<UserProfile[]>([])
@@ -215,7 +214,7 @@ export default function Home() {
             <span className="hidden shrink-0 items-center pr-2 text-xs font-bold uppercase tracking-widest text-zinc-400 sm:flex">
               Shelves
             </span>
-            {CATEGORIES.map((cat) => (
+            {settings.categories.map((cat) => (
               <Link
                 key={cat}
                 to={`/courses?category=${encodeURIComponent(cat)}`}

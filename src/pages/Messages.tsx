@@ -172,6 +172,14 @@ function Thread({ conversation }: { conversation: LiveConversation }) {
   const other = conversation.participants[otherId]
   const partnerTyping = isTyping(conversation, otherId)
 
+  // Nothing is written when someone stops typing, so re-check on a timer.
+  const [, recheck] = useState(0)
+  useEffect(() => {
+    if (!partnerTyping) return
+    const timer = setTimeout(() => recheck((n) => n + 1), 4100)
+    return () => clearTimeout(timer)
+  }, [partnerTyping, conversation])
+
   useEffect(() => watchMessages(conversation.id, setMessages), [conversation.id])
 
   // Clear the unread badge whenever new messages land while the thread is open.

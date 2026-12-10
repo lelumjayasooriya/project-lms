@@ -63,6 +63,17 @@ export function Footer() {
       <div className="border-t border-white/10">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-xs sm:px-6 lg:px-8">
           <p>© {new Date().getFullYear()} Lumen. All rights reserved.</p>
+          <nav aria-label="Legal" className="flex gap-5">
+            <Link to="/help" className="hover:text-white">
+              Help
+            </Link>
+            <Link to="/terms" className="hover:text-white">
+              Terms
+            </Link>
+            <Link to="/privacy" className="hover:text-white">
+              Privacy
+            </Link>
+          </nav>
         </div>
       </div>
     </footer>

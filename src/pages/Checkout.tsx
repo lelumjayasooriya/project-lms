@@ -1,15 +1,32 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { motion } from 'motion/react'
-import type { Course, Enrollment, Lecture } from '../lib/types'
+import type { Coupon, Course, Enrollment, Lecture } from '../lib/types'
 import { getCourse } from '../services/courses'
-import { getEnrollment, purchase, PurchaseError } from '../services/enrollments'
+import {
+  getEnrollment,
+  getPendingOrder,
+  needsApproval,
+  purchase,
+  PurchaseError,
+} from '../services/enrollments'
+import { getCoupon } from '../services/commerce'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { cldThumb } from '../lib/cloudinary'
-import { allLectures, cn, formatDuration, formatMoney, totalDuration } from '../lib/utils'
+import {
+  allLectures,
+  cn,
+  couponProblem,
+  discounted,
+  formatDuration,
+  formatMoney,
+  totalDuration,
+} from '../lib/utils'
+import { usePageTitle } from '../lib/usePageTitle'
 import { Curriculum } from '../components/course/Curriculum'
-import { Badge, Button, ButtonLink, Card, PageLoader } from '../components/ui'
+import { MediaUpload } from '../components/course/MediaUpload'
+import { Badge, Button, ButtonLink, Card, Field, Input, PageLoader } from '../components/ui'
 import { Icon } from '../components/ui/Icon'
 
 type Mode = 'full' | 'partial'
@@ -19,7 +36,9 @@ export default function Checkout() {
   const { courseId } = useParams<{ courseId: string }>()
   const navigate = useNavigate()
   const { user, settings } = useAuth()
+  const userId = user?.id
   const { toast } = useToast()
+  usePageTitle('Checkout')
 
   const [course, setCourse] = useState<Course | null>(null)
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null)
@@ -28,21 +47,31 @@ export default function Checkout() {
   const [method, setMethod] = useState<Method>('money')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [hasPending, setHasPending] = useState(false)
+  const [code, setCode] = useState('')
+  const [coupon, setCoupon] = useState<Coupon | null>(null)
+  const [reference, setReference] = useState('')
+  const [receiptUrl, setReceiptUrl] = useState('')
 
   useEffect(() => {
-    if (!courseId || !user) return
+    if (!courseId || !userId) return
     let alive = true
-    Promise.all([getCourse(courseId), getEnrollment(user.id, courseId).catch(() => null)])
-      .then(([c, e]) => {
+    Promise.all([
+      getCourse(courseId).catch(() => null),
+      getEnrollment(userId, courseId).catch(() => null),
+      getPendingOrder(userId, courseId).catch(() => null),
+    ])
+      .then(([c, e, order]) => {
         if (!alive) return
         setCourse(c)
         setEnrollment(e)
+        setHasPending(order !== null)
       })
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
     }
-  }, [courseId, user])
+  }, [courseId, userId])
 
   const lectures = useMemo(() => (course ? allLectures(course) : []), [course])
 
@@ -79,6 +108,9 @@ export default function Checkout() {
   }, [mode, course, selectedLectures])
 
   const pointsAvailable = totals.points !== null
+  const due = coupon ? discounted(totals.money, coupon.percentOff) : totals.money
+  const isFree = mode === 'full' && course?.price === 0
+  const awaitsApproval = course !== null && needsApproval(course, method, mode, settings)
   const balance = user?.points ?? 0
   const shortfall = pointsAvailable ? Math.max(0, (totals.points ?? 0) - balance) : 0
   const canPayPoints = pointsAvailable && shortfall === 0
@@ -97,6 +129,14 @@ export default function Checkout() {
     })
   }
 
+  async function applyCoupon() {
+    if (!course || !code.trim()) return
+    const found = await getCoupon(code).catch(() => null)
+    const problem = couponProblem(found, course.id)
+    setCoupon(problem ? null : found)
+    toast(problem ?? `${found?.percentOff}% off applied.`, problem ? 'error' : 'success')
+  }
+
   async function submit() {
     if (!user || !course) return
 
@@ -109,15 +149,23 @@ export default function Checkout() {
 
     setBusy(true)
     try {
-      await purchase({
+      const outcome = await purchase({
         student: user,
         course,
         method,
         scope: mode,
         lectureIds: mode === 'partial' ? [...selected] : [],
-        amount: totals.money,
+        amount: due,
         points: totals.points ?? 0,
+        settings,
+        ...(method === 'money' && coupon ? { couponCode: coupon.id } : {}),
+        ...(method === 'money' ? { reference: reference.trim(), receiptUrl } : {}),
       })
+      if (outcome === 'pending') {
+        toast('Order placed. We will let you know once it is approved.', 'success')
+        navigate('/learn/purchases', { replace: true })
+        return
+      }
       toast(
         method === 'points'
           ? `Redeemed for ${totals.points} points. Enjoy!`
@@ -157,7 +205,20 @@ export default function Checkout() {
     )
   }
 
-  const isFree = mode === 'full' && course.price === 0
+  if (hasPending) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-24 text-center">
+        <Icon name="clock" size={40} className="mx-auto text-brand" />
+        <h1 className="mt-5 text-2xl font-bold text-ink">Your order is being reviewed</h1>
+        <p className="mt-2 text-sm text-zinc-600">
+          {course.title} opens as soon as an administrator approves it.
+        </p>
+        <ButtonLink to="/learn/purchases" className="mt-6">
+          See my orders
+        </ButtonLink>
+      </div>
+    )
+  }
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8 lg:py-14">
@@ -244,11 +305,11 @@ export default function Checkout() {
                 active={method === 'money'}
                 onClick={() => setMethod('money')}
                 icon="dollar"
-                title={isFree ? 'Free enrolment' : 'Card payment'}
+                title={isFree ? 'Free enrolment' : 'Pay with money'}
                 subtitle={
                   isFree
                     ? 'No payment required'
-                    : `Pay ${formatMoney(totals.money, settings.currency)}`
+                    : `Pay ${formatMoney(due, settings.currency)}`
                 }
               />
 
@@ -281,8 +342,8 @@ export default function Checkout() {
                   </p>
                   <p className="mt-1.5 text-xs text-zinc-600">
                     You have {balance} of the {totals.points} required. Finish a course you're
-                    already enrolled in to earn {settings.pointsPerCompletion} more, or pay with a
-                    card instead.
+                    already enrolled in to earn {settings.pointsPerCompletion} more, or pay with
+                    money instead.
                   </p>
                   <div className="mt-3 h-2 overflow-hidden rounded-full bg-white">
                     <motion.div
@@ -294,7 +355,7 @@ export default function Checkout() {
                   </div>
                   <div className="mt-3.5 flex flex-wrap gap-2">
                     <Button size="sm" onClick={() => setMethod('money')}>
-                      Pay with card instead
+                      Pay with money instead
                     </Button>
                     <ButtonLink to="/learn" size="sm" variant="secondary">
                       Go to my courses
@@ -304,19 +365,73 @@ export default function Checkout() {
               </motion.div>
             )}
 
-            {/* Card processing is not integrated yet. This block is where a
-                Stripe Payment Element mounts — swap it for the real
-                integration and the rest of checkout works unchanged. Until
-                then the notice below keeps the flow honest with the buyer. */}
             {method === 'money' && !isFree && (
+              <form
+                className="mt-4 flex items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  applyCoupon()
+                }}
+              >
+                <div className="flex-1">
+                  <Field label="Coupon code" htmlFor="coupon">
+                    <Input
+                      id="coupon"
+                      value={code}
+                      onChange={(e) => {
+                        setCode(e.target.value)
+                        setCoupon(null)
+                      }}
+                      placeholder="Optional"
+                    />
+                  </Field>
+                </div>
+                <Button type="submit" variant="secondary" disabled={!code.trim()}>
+                  Apply
+                </Button>
+              </form>
+            )}
+
+            {method === 'money' && awaitsApproval && (
+              <div className="mt-5 space-y-4 rounded-xl border border-zinc-200 bg-paper-soft p-4">
+                <div>
+                  <p className="text-sm font-bold text-ink">How to pay</p>
+                  <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-700">
+                    {settings.paymentInstructions}
+                  </p>
+                </div>
+                <Field label="Payment reference" htmlFor="reference">
+                  <Input
+                    id="reference"
+                    value={reference}
+                    onChange={(e) => setReference(e.target.value)}
+                    placeholder="Transfer or receipt number"
+                  />
+                </Field>
+                <MediaUpload
+                  label="Receipt (optional)"
+                  value={receiptUrl}
+                  onChange={setReceiptUrl}
+                />
+              </div>
+            )}
+
+            {method === 'points' && awaitsApproval && (
+              <p className="mt-4 rounded-xl bg-paper-sunk px-4 py-3 text-sm text-zinc-600">
+                Single lectures are unlocked by an administrator. Your points are taken once the
+                order is approved.
+              </p>
+            )}
+
+            {method === 'money' && !isFree && !awaitsApproval && (
               <div className="mt-4 rounded-xl border border-dashed border-zinc-300 bg-paper-soft p-4">
                 <p className="flex items-center gap-2 text-sm font-semibold text-ink">
                   <Icon name="lock" size={15} className="text-brand" />
-                  Early-access checkout
+                  Demo checkout
                 </p>
                 <p className="mt-1.5 text-xs text-zinc-600">
-                  Card payments are not enabled yet. Completing this order grants course access
-                  without charging a card.
+                  This site is in demo mode. Completing this order grants course access without
+                  taking a payment.
                 </p>
               </div>
             )}
@@ -361,6 +476,13 @@ export default function Checkout() {
                   )}
                 </ul>
               )}
+
+              {method === 'money' && coupon && (
+                <Row
+                  label={`Coupon ${coupon.id}`}
+                  value={`−${formatMoney(totals.money - due, settings.currency)}`}
+                />
+              )}
             </div>
 
             <div className="mt-4 flex items-end justify-between border-t border-zinc-200 pt-4">
@@ -373,7 +495,7 @@ export default function Checkout() {
                 </span>
               ) : (
                 <span className="text-2xl font-extrabold text-ink">
-                  {totals.money === 0 ? 'Free' : formatMoney(totals.money, settings.currency)}
+                  {due === 0 ? 'Free' : formatMoney(due, settings.currency)}
                 </span>
               )}
             </div>
@@ -398,11 +520,13 @@ export default function Checkout() {
               }
               onClick={submit}
             >
-              {method === 'points'
-                ? 'Redeem with points'
-                : isFree
-                  ? 'Enrol for free'
-                  : `Pay ${formatMoney(totals.money, settings.currency)}`}
+              {awaitsApproval
+                ? 'Place order'
+                : method === 'points'
+                  ? 'Redeem with points'
+                  : isFree
+                    ? 'Enrol for free'
+                    : `Pay ${formatMoney(due, settings.currency)}`}
             </Button>
 
             <p className="mt-3 text-center text-xs text-zinc-500">

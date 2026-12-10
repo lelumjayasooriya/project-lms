@@ -1,11 +1,32 @@
-import type { Course, Enrollment, Lecture, Section } from './types'
+import type {
+  Coupon,
+  Course,
+  Enrollment,
+  Lecture,
+  LectureContent,
+  LiveSession,
+  Payout,
+  PointsEntry,
+  Quiz,
+  QuizAnswer,
+  Section,
+  Transaction,
+  UserProfile,
+} from './types'
 
 /** Joins class names, dropping falsy entries. */
 export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ')
 }
 
-export function formatMoney(amount: number, currency = 'USD'): string {
+let defaultCurrency = 'USD'
+
+/** Called when platform settings load, so every price follows the admin's choice. */
+export function setDefaultCurrency(currency: string): void {
+  defaultCurrency = currency
+}
+
+export function formatMoney(amount: number, currency = defaultCurrency): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency,
@@ -160,4 +181,202 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
     clearTimeout(t)
     t = setTimeout(() => fn(...args), ms)
   }
+}
+
+/* ------------------------------------------------------------ paid content */
+
+/**
+ * Splits a course's curriculum into what anyone may see and what must be
+ * bought. Free lectures keep their content inline.
+ */
+export function splitContent(sections: Section[]): {
+  sections: Section[]
+  content: Record<string, LectureContent>
+} {
+  const content: Record<string, LectureContent> = {}
+  return {
+    content,
+    sections: sections.map((section) => ({
+      ...section,
+      lectures: section.lectures.map((lecture) => {
+        if (lecture.isFree) return lecture
+        const { contentUrl = '', body = '', imageUrl = '', quiz, resources, ...meta } = lecture
+        // Firestore rejects undefined, so an absent quiz must be an absent key.
+        content[lecture.id] = { contentUrl, body, imageUrl, resources, ...(quiz ? { quiz } : {}) }
+        return { ...meta, resources: [] }
+      }),
+    })),
+  }
+}
+
+export function mergeContent(
+  sections: Section[],
+  content: Record<string, LectureContent>,
+): Section[] {
+  return sections.map((section) => ({
+    ...section,
+    lectures: section.lectures.map((lecture) => ({ ...lecture, ...content[lecture.id] })),
+  }))
+}
+
+/* ----------------------------------------------------------------- quizzes */
+
+const normalise = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ')
+
+export function gradeQuiz(
+  quiz: Quiz,
+  answers: Record<string, QuizAnswer>,
+): { score: number; passed: boolean; correctIds: string[] } {
+  const correctIds = quiz.questions
+    .filter((q) => {
+      const given = answers[q.id]
+      if (q.type === 'text') {
+        return (
+          typeof given === 'string' &&
+          given.trim() !== '' &&
+          q.options.some((o) => normalise(o) === normalise(given))
+        )
+      }
+      return (
+        Array.isArray(given) &&
+        q.correct.length > 0 &&
+        given.length === q.correct.length &&
+        q.correct.every((i) => given.includes(i))
+      )
+    })
+    .map((q) => q.id)
+
+  const score = quiz.questions.length
+    ? Math.round((correctIds.length / quiz.questions.length) * 100)
+    : 0
+  return { score, passed: quiz.questions.length > 0 && score >= quiz.passPercent, correctIds }
+}
+
+/* ------------------------------------------------------------------- money */
+
+/** Why a coupon cannot be used on this course, or null when it can. */
+export function couponProblem(coupon: Coupon | null, courseId: string): string | null {
+  if (!coupon || !coupon.active) return 'That code is not valid.'
+  if (coupon.courseId && coupon.courseId !== courseId) return 'That code is for another course.'
+  if (coupon.expiresAt && coupon.expiresAt < Date.now()) return 'That code has expired.'
+  if (coupon.maxUses && coupon.uses >= coupon.maxUses) return 'That code has been fully used.'
+  return null
+}
+
+export function discounted(amount: number, percentOff: number): number {
+  return Math.round(amount * (100 - percentOff)) / 100
+}
+
+export function isPaid(t: Pick<Transaction, 'status'>): boolean {
+  return !t.status || t.status === 'paid'
+}
+
+/** What an instructor has earned after commission, and what is left to withdraw. */
+export function payoutBalance(
+  transactions: Transaction[],
+  payouts: Payout[],
+  currentFeePercent: number,
+): { net: number; available: number } {
+  const net = transactions
+    .filter(isPaid)
+    .reduce((sum, t) => sum + discounted(t.amount, t.feePercent ?? currentFeePercent), 0)
+  const taken = payouts
+    .filter((p) => p.status !== 'rejected')
+    .reduce((sum, p) => sum + p.amount, 0)
+  const cents = (n: number) => Math.round(n * 100) / 100
+  return { net: cents(net), available: Math.max(0, cents(net - taken)) }
+}
+
+/**
+ * Points one student holds past the expiry window. Spending is taken from the
+ * oldest points first, so only what was earned before the cutoff and never
+ * spent expires.
+ */
+export function expiredPoints(entries: PointsEntry[], expiryDays: number): number {
+  if (!expiryDays) return 0
+  const cutoff = Date.now() - expiryDays * 86_400_000
+  const earnedBefore = entries
+    .filter((e) => e.delta > 0 && e.createdAt < cutoff)
+    .reduce((sum, e) => sum + e.delta, 0)
+  const spent = entries.filter((e) => e.delta < 0).reduce((sum, e) => sum - e.delta, 0)
+  return Math.max(0, earnedBefore - spent)
+}
+
+/* ------------------------------------------------------------ gamification */
+
+/** Local calendar day as YYYY-MM-DD. */
+export function dayKey(ms: number): string {
+  return new Date(ms).toLocaleDateString('en-CA')
+}
+
+/** Streak after learning at `now`; unchanged when today already counted. */
+export function nextStreak(
+  user: Pick<UserProfile, 'streakDays' | 'lastActiveDay'>,
+  now: number,
+): number {
+  const days = user.streakDays ?? 0
+  if (user.lastActiveDay === dayKey(now)) return days
+  const yesterday = new Date(now)
+  yesterday.setDate(yesterday.getDate() - 1)
+  return user.lastActiveDay === dayKey(yesterday.getTime()) ? days + 1 : 1
+}
+
+/** The streak to display: it is lost once a full day passes without learning. */
+export function currentStreak(user: Pick<UserProfile, 'streakDays' | 'lastActiveDay'>): number {
+  const next = nextStreak(user, Date.now())
+  return user.lastActiveDay === dayKey(Date.now()) || next > 1 ? (user.streakDays ?? 0) : 0
+}
+
+/* --------------------------------------------------------------------- csv */
+
+/** Quotes a CSV value, and defuses ones a spreadsheet would run as a formula. */
+export function csvCell(value: string | number): string {
+  const text = typeof value === 'string' && /^[=+\-@]/.test(value) ? `'${value}` : String(value)
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+}
+
+export function downloadFile(name: string, type: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+export function downloadCsv(name: string, rows: (string | number)[][]): void {
+  const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n')
+  downloadFile(`lumen-${name}-${dayKey(Date.now())}.csv`, 'text/csv', csv)
+}
+
+/** A live class as a calendar file. */
+export function icsEvent(s: LiveSession): string {
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d{3}/g, '')
+  const text = (value: string) => value.replace(/[\\;,]/g, '\\$&').replace(/\s*[\r\n]+\s*/g, ' ')
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Lumen//EN',
+    'BEGIN:VEVENT',
+    `UID:${s.id}@lumen`,
+    `DTSTAMP:${stamp(s.createdAt)}`,
+    `DTSTART:${stamp(s.startsAt)}`,
+    `DTEND:${stamp(s.startsAt + s.durationMinutes * 60_000)}`,
+    `SUMMARY:${text(s.title)}`,
+    `DESCRIPTION:${text(`${s.courseTitle} ${s.url}`)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n')
+}
+
+/** Milestones a student has reached, for their dashboard. */
+export function achievements(completed: number, streak: number): string[] {
+  return [
+    completed >= 1 && 'First course finished',
+    completed >= 5 && 'Five courses finished',
+    completed >= 10 && 'Ten courses finished',
+    streak >= 7 && 'Week-long streak',
+    streak >= 30 && 'Month-long streak',
+  ].filter((name): name is string => Boolean(name))
 }

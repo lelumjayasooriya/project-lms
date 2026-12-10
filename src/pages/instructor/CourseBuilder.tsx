@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import type { Course, Lecture, LectureKind, Level, Section } from '../../lib/types'
-import { createCourse, getCourse, updateCourse } from '../../services/courses'
+import type { Course, Lecture, LectureKind, Level, Quiz, Section } from '../../lib/types'
+import { getCourseForEditing, saveCourse } from '../../services/courses'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { CATEGORIES, LANGUAGES, LEVELS } from '../../lib/constants'
-import { cn, formatDuration, uid } from '../../lib/utils'
+import { LANGUAGES, LECTURE_ICONS, LEVELS } from '../../lib/constants'
+import { cn, formatDuration, formatMoney, uid } from '../../lib/utils'
 import { MediaUpload } from '../../components/course/MediaUpload'
+import { QuizBuilder } from '../../components/course/QuizBuilder'
 import { PageHeader } from '../../components/layout/Shell'
 import {
   Badge,
@@ -28,7 +29,26 @@ const LECTURE_KINDS: { value: LectureKind; label: string; hint: string }[] = [
   { value: 'embed', label: 'Embedded video', hint: 'YouTube, Vimeo, etc.' },
   { value: 'article', label: 'Article', hint: 'Rich text lesson' },
   { value: 'resource', label: 'Resource', hint: 'Downloadable or external link' },
+  { value: 'quiz', label: 'Quiz', hint: 'Graded automatically' },
+  { value: 'assignment', label: 'Assignment', hint: 'Handed in, graded by you' },
 ]
+
+const BLANK_QUIZ: Quiz = { passPercent: 70, maxAttempts: 0, timeLimitMinutes: 0, questions: [] }
+
+/** Why a quiz could never be passed, or null when it is fine. */
+function quizProblem(lecture: Lecture): string | null {
+  if (lecture.kind !== 'quiz') return null
+  const questions = lecture.quiz?.questions ?? []
+  if (questions.length === 0) return `“${lecture.title}” has no questions.`
+  const broken = questions.findIndex(
+    (q) =>
+      !q.text.trim() ||
+      (q.type === 'text' ? !q.options.some((o) => o.trim()) : q.correct.length === 0),
+  )
+  return broken < 0
+    ? null
+    : `Question ${broken + 1} in “${lecture.title}” needs its text and a correct answer.`
+}
 
 function blankLecture(): Lecture {
   return {
@@ -50,7 +70,12 @@ function blankSection(index: number): Section {
   return { id: uid('sec'), title: `Section ${index}`, lectures: [blankLecture()] }
 }
 
-function blankCourse(instructorId: string, name: string, avatar?: string): Course {
+function blankCourse(
+  instructorId: string,
+  name: string,
+  category: string,
+  avatar?: string,
+): Course {
   const now = Date.now()
   return {
     id: '',
@@ -60,7 +85,7 @@ function blankCourse(instructorId: string, name: string, avatar?: string): Cours
     title: '',
     subtitle: '',
     description: '',
-    category: CATEGORIES[0],
+    category,
     tags: [],
     thumbnailUrl: '',
     promoVideoUrl: '',
@@ -85,7 +110,8 @@ function blankCourse(instructorId: string, name: string, avatar?: string): Cours
 export default function CourseBuilder() {
   const { courseId } = useParams<{ courseId: string }>()
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, settings } = useAuth()
+  const userId = user?.id
   const { toast } = useToast()
 
   const [course, setCourse] = useState<Course | null>(null)
@@ -98,12 +124,13 @@ export default function CourseBuilder() {
     if (!user) return
 
     if (!courseId) {
-      setCourse(blankCourse(user.id, user.name, user.avatarUrl))
+      setCourse(blankCourse(user.id, user.name, settings.categories[0] ?? '', user.avatarUrl))
       return
     }
 
     let alive = true
-    getCourse(courseId)
+    getCourseForEditing(courseId)
+      .catch(() => null)
       .then((c) => {
         if (!alive) return
         if (!c) {
@@ -122,7 +149,9 @@ export default function CourseBuilder() {
     return () => {
       alive = false
     }
-  }, [courseId, user, navigate, toast])
+    // Keyed on the id: a live profile update must not throw away unsaved edits.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [courseId, userId, navigate, toast])
 
   function patch(changes: Partial<Course>) {
     setCourse((prev) => (prev ? { ...prev, ...changes } : prev))
@@ -174,10 +203,16 @@ export default function CourseBuilder() {
         setTab('curriculum')
         return toast('Add at least one lecture before publishing.', 'error')
       }
+      const problem = course.sections.flatMap((s) => s.lectures).map(quizProblem).find(Boolean)
+      if (problem) {
+        setTab('curriculum')
+        return toast(problem, 'error')
+      }
     }
 
     const cleaned: Course = {
       ...course,
+      id: courseId ?? '',
       title: course.title.trim(),
       subtitle: course.subtitle.trim(),
       outcomes: course.outcomes.map((o) => o.trim()).filter(Boolean),
@@ -187,15 +222,13 @@ export default function CourseBuilder() {
 
     setSaving(true)
     try {
+      const savedId = await saveCourse(cleaned)
       if (courseId) {
-        await updateCourse(courseId, cleaned)
         setCourse(cleaned)
         toast(publish ? 'Course published.' : 'Changes saved.', 'success')
       } else {
-        const { id: _drop, ...body } = cleaned
-        const newId = await createCourse(body)
         toast(publish ? 'Course published.' : 'Draft created.', 'success')
-        navigate(`/teach/courses/${newId}/edit`, { replace: true })
+        navigate(`/teach/courses/${savedId}/edit`, { replace: true })
       }
     } catch {
       toast('Could not save the course.', 'error')
@@ -357,7 +390,7 @@ export default function CourseBuilder() {
                     value={course.category}
                     onChange={(e) => patch({ category: e.target.value })}
                   >
-                    {CATEGORIES.map((c) => (
+                    {[...new Set([course.category, ...settings.categories])].map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -477,7 +510,7 @@ export default function CourseBuilder() {
                   </p>
                 </div>
 
-                <Field label="Price (USD)" htmlFor="price">
+                <Field label={`Price (${settings.currency})`} htmlFor="price">
                   <Input
                     id="price"
                     type="number"
@@ -530,7 +563,7 @@ export default function CourseBuilder() {
                         ) : (
                           <>
                             <span className="font-semibold text-ink tabular-nums">
-                              ${l.price}
+                              {formatMoney(l.price)}
                             </span>
                             {l.pointsPrice !== null && (
                               <span className="flex items-center gap-1 text-xs font-bold text-brand">
@@ -558,7 +591,7 @@ export default function CourseBuilder() {
               <dl className="mt-4 space-y-3 text-sm">
                 <SummaryRow
                   label="Full course"
-                  value={course.price === 0 ? 'Free' : `$${course.price}`}
+                  value={course.price === 0 ? 'Free' : formatMoney(course.price)}
                 />
                 <SummaryRow
                   label="Points price"
@@ -725,7 +758,7 @@ function CurriculumBuilder({
                     aria-expanded={expanded === lecture.id}
                   >
                     <Icon
-                      name={lecture.kind === 'article' ? 'file' : lecture.kind === 'resource' ? 'link' : 'play'}
+                      name={LECTURE_ICONS[lecture.kind]}
                       size={13}
                       className="shrink-0 text-zinc-400"
                     />
@@ -737,7 +770,7 @@ function CurriculumBuilder({
                       <Badge tone="muted">Free</Badge>
                     ) : (
                       <span className="text-xs font-semibold text-zinc-600 tabular-nums">
-                        ${lecture.price}
+                        {formatMoney(lecture.price)}
                       </span>
                     )}
                     <span className="w-11 text-right text-xs text-zinc-400 tabular-nums">
@@ -831,12 +864,17 @@ function LectureEditor({
       </Field>
 
       <Field label="Lecture type">
-        <div className="grid gap-2 sm:grid-cols-4">
+        <div className="grid gap-2 sm:grid-cols-3">
           {LECTURE_KINDS.map((k) => (
             <button
               key={k.value}
               type="button"
-              onClick={() => onChange({ kind: k.value })}
+              onClick={() =>
+                onChange({
+                  kind: k.value,
+                  ...(k.value === 'quiz' && !lecture.quiz ? { quiz: BLANK_QUIZ } : {}),
+                })
+              }
               aria-pressed={lecture.kind === k.value}
               className={cn(
                 'rounded-xl border-2 p-3 text-left transition-colors',
@@ -879,6 +917,25 @@ function LectureEditor({
             kind="image"
           />
         </>
+      )}
+
+      {lecture.kind === 'quiz' && (
+        <QuizBuilder
+          quiz={lecture.quiz ?? BLANK_QUIZ}
+          onChange={(quiz) => onChange({ quiz })}
+        />
+      )}
+
+      {lecture.kind === 'assignment' && (
+        <Field label="Instructions" htmlFor={`body-${lecture.id}`}>
+          <Textarea
+            id={`body-${lecture.id}`}
+            rows={8}
+            value={lecture.body ?? ''}
+            onChange={(e) => onChange({ body: e.target.value })}
+            placeholder="What should students do, and how will you grade it?"
+          />
+        </Field>
       )}
 
       {lecture.kind === 'resource' && (

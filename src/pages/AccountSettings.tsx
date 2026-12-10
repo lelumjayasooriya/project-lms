@@ -1,8 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
-import { updateUser } from '../services/users'
-import { CATEGORIES } from '../lib/constants'
+import {
+  AuthError,
+  changePassword,
+  resendVerification,
+  signInMethods,
+  updateUser,
+} from '../services/users'
+import { PasswordInput } from './auth/PasswordInput'
 import { cn, formatDate } from '../lib/utils'
 import { PageHeader } from '../components/layout/Shell'
 import { MediaUpload } from '../components/course/MediaUpload'
@@ -15,7 +21,7 @@ import { Icon } from '../components/ui/Icon'
  * changes are an administrator action.
  */
 export default function AccountSettings() {
-  const { user, refresh } = useAuth()
+  const { user, settings, refresh } = useAuth()
   const { toast } = useToast()
 
   const [name, setName] = useState('')
@@ -152,7 +158,7 @@ export default function AccountSettings() {
               </p>
 
               <div className="flex flex-wrap gap-2">
-                {CATEGORIES.map((topic) => {
+                {settings.categories.map((topic) => {
                   const on = expertise.includes(topic)
                   return (
                     <button
@@ -253,6 +259,91 @@ export default function AccountSettings() {
           </Button>
         </div>
       </form>
+
+      <SignInSecurity />
     </>
+  )
+}
+
+/** Its own form, since it saves to Firebase Auth rather than to the profile. */
+function SignInSecurity() {
+  const { toast } = useToast()
+  const { verified, hasPassword } = signInMethods()
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    if (next.length < 6) return setError('Password must be at least 6 characters.')
+    setBusy(true)
+    try {
+      await changePassword(current, next)
+      setCurrent('')
+      setNext('')
+      toast('Password changed', 'success')
+    } catch (err) {
+      setError(err instanceof AuthError ? err.message : 'Could not change your password.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function verify() {
+    try {
+      await resendVerification()
+      toast('Verification email sent', 'success')
+    } catch {
+      toast('Could not send that right now. Try again in a minute.', 'error')
+    }
+  }
+
+  return (
+    <div className="mt-6 space-y-6">
+      {!verified && (
+        <Card className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-ink">Verify your email</h2>
+            <p className="mt-0.5 text-sm text-zinc-600">
+              Confirm your address so you can always get back into your account.
+            </p>
+          </div>
+          <Button type="button" size="sm" variant="secondary" onClick={verify}>
+            Resend email
+          </Button>
+        </Card>
+      )}
+
+      {hasPassword && (
+        <Card>
+          <h2 className="mb-4 text-lg font-bold text-ink">Change password</h2>
+          <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+            <Field label="Current password" htmlFor="current-password">
+              <PasswordInput
+                id="current-password"
+                autoComplete="current-password"
+                required
+                value={current}
+                onChange={(e) => setCurrent(e.target.value)}
+              />
+            </Field>
+            <Field label="New password" htmlFor="new-password" error={error}>
+              <PasswordInput
+                id="new-password"
+                autoComplete="new-password"
+                required
+                value={next}
+                onChange={(e) => setNext(e.target.value)}
+              />
+            </Field>
+            <Button type="submit" size="sm" loading={busy} className="justify-self-start">
+              Change password
+            </Button>
+          </form>
+        </Card>
+      )}
+    </div>
   )
 }

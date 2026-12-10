@@ -5,10 +5,11 @@ import { listEnrollmentsForStudent, mostRecentActive } from '../../services/enro
 import { listCoursesByIds } from '../../services/courses'
 import { useAuth } from '../../context/AuthContext'
 import { cldThumb } from '../../lib/cloudinary'
-import { formatRelative } from '../../lib/utils'
+import { achievements, currentStreak, formatRelative } from '../../lib/utils'
 import { PageHeader } from '../../components/layout/Shell'
 import { CourseCard } from '../../components/course/CourseCard'
 import {
+  Badge,
   ButtonLink,
   CardSkeleton,
   EmptyState,
@@ -61,6 +62,9 @@ export default function StudentDashboard() {
     .map((e) => byId.get(e.courseId))
     .filter((c): c is Course => Boolean(c))
 
+  const streak = user ? currentStreak(user) : 0
+  const badges = achievements(done.length, streak)
+
   const instructorCount = new Set(enrollments.map((e) => e.instructorId)).size
 
   return (
@@ -86,6 +90,22 @@ export default function StudentDashboard() {
           sub={`${settings.pointsPerCompletion} per completed course`}
           accent
         />
+      </div>
+
+      <div className="mb-8 flex flex-wrap items-center gap-3 rounded-card border border-zinc-200/80 bg-white p-5 shadow-soft">
+        <Icon name="flame" size={22} className={streak > 0 ? 'text-brand' : 'text-zinc-300'} />
+        <p className="text-sm font-bold text-ink">
+          {streak > 0
+            ? `${streak}-day learning streak`
+            : 'Finish a lecture today to start a streak'}
+        </p>
+        <div className="flex flex-wrap gap-2 sm:ml-auto">
+          {badges.map((name) => (
+            <Badge key={name} tone="dark">
+              {name}
+            </Badge>
+          ))}
+        </div>
       </div>
 
       {/* Continue where you left off */}

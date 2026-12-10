@@ -4,7 +4,6 @@ import type { Course } from '../../lib/types'
 import { deleteCourse, listAllCourses, updateCourse } from '../../services/courses'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { CATEGORIES } from '../../lib/constants'
 import {
   averageRating,
   formatDate,
@@ -157,7 +156,7 @@ export default function AdminCourses() {
               onChange={(e) => setCategory(e.target.value)}
             >
               <option value="">All categories</option>
-              {CATEGORIES.map((c) => (
+              {settings.categories.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -181,7 +180,7 @@ export default function AdminCourses() {
               <Card key={c.id} className="p-4 sm:p-4">
                 <div className="flex flex-wrap items-start gap-4">
                   <img
-                    src={c.thumbnailUrl}
+                    src={c.thumbnailUrl || undefined}
                     alt=""
                     loading="lazy"
                     className="h-20 w-32 shrink-0 rounded-xl bg-paper-sunk object-cover"

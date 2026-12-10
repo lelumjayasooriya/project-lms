@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 import type { Lecture } from '../../lib/types'
 import { toEmbedUrl } from '../../lib/cloudinary'
 import { Icon } from '../ui/Icon'
@@ -12,17 +12,22 @@ export function MediaPlayer({
   lecture,
   onEnded,
   autoPlay,
+  videoRef: outerRef,
 }: {
   lecture: Lecture
   onEnded?: () => void
   autoPlay?: boolean
+  /** Lets the player read and seek the position of an uploaded video. */
+  videoRef?: RefObject<HTMLVideoElement | null>
 }) {
-  const videoRef = useRef<HTMLVideoElement>(null)
+  const ownRef = useRef<HTMLVideoElement>(null)
+  const videoRef = outerRef ?? ownRef
+  const positionKey = `lumen-position-${lecture.id}`
 
   useEffect(() => {
     // Reload so switching lectures swaps the source rather than resuming.
     videoRef.current?.load()
-  }, [lecture.id])
+  }, [lecture.id, videoRef])
 
   if (lecture.kind === 'video' && lecture.contentUrl) {
     return (
@@ -34,7 +39,17 @@ export function MediaPlayer({
         playsInline
         autoPlay={autoPlay}
         preload="metadata"
-        onEnded={onEnded}
+        onLoadedMetadata={(e) => {
+          const saved = Number(localStorage.getItem(positionKey))
+          if (saved) e.currentTarget.currentTime = saved
+        }}
+        onTimeUpdate={(e) =>
+          localStorage.setItem(positionKey, String(Math.floor(e.currentTarget.currentTime)))
+        }
+        onEnded={() => {
+          localStorage.removeItem(positionKey)
+          onEnded?.()
+        }}
         poster={lecture.imageUrl}
         className="size-full bg-black"
       >

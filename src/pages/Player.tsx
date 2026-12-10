@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import type { Course, Enrollment, Lecture } from '../lib/types'
-import { getCourse } from '../services/courses'
+import type { Course, Enrollment, Lecture, LectureContent } from '../lib/types'
+import { getCourse, getLectureContent } from '../services/courses'
 import { getEnrollment, setLastLecture, setLectureComplete } from '../services/enrollments'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { accessibleLectureIds, allLectures, cn, findLecture } from '../lib/utils'
+import { usePageTitle } from '../lib/usePageTitle'
 import { MediaPlayer } from '../components/course/MediaPlayer'
 import { Curriculum } from '../components/course/Curriculum'
-import { Button, ButtonLink, PageLoader, Progress } from '../components/ui'
+import { QuizPlayer } from '../components/course/QuizPlayer'
+import { AssignmentPanel } from '../components/course/AssignmentPanel'
+import { PlayerTabs } from '../components/course/PlayerTabs'
+import { Button, ButtonLink, PageLoader, Progress, Spinner } from '../components/ui'
 import { Icon } from '../components/ui/Icon'
 
 export default function Player() {
@@ -17,7 +21,9 @@ export default function Player() {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const { user, settings } = useAuth()
+  const userId = user?.id
   const { toast } = useToast()
+  const videoRef = useRef<HTMLVideoElement>(null)
 
   const [course, setCourse] = useState<Course | null>(null)
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null)
@@ -25,16 +31,24 @@ export default function Player() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [celebrate, setCelebrate] = useState<{ points: number } | null>(null)
   const [saving, setSaving] = useState(false)
+  const [content, setContent] = useState<{
+    lectureId: string
+    data: LectureContent | null
+  } | null>(null)
+  usePageTitle(course?.title ?? '')
 
   /* The instructor and admins can audit their own course without enrolling. */
   const isOwnerView =
     user?.role === 'admin' || (user?.role === 'instructor' && course?.instructorId === user.id)
 
   useEffect(() => {
-    if (!courseId || !user) return
+    if (!courseId || !userId) return
     let alive = true
     setLoading(true)
-    Promise.all([getCourse(courseId), getEnrollment(user.id, courseId).catch(() => null)])
+    Promise.all([
+      getCourse(courseId).catch(() => null),
+      getEnrollment(userId, courseId).catch(() => null),
+    ])
       .then(([c, e]) => {
         if (!alive) return
         setCourse(c)
@@ -44,7 +58,8 @@ export default function Player() {
     return () => {
       alive = false
     }
-  }, [courseId, user])
+    // Keyed on the id: points and streaks change the profile mid-lesson.
+  }, [courseId, userId])
 
   const accessible = useMemo(
     () =>
@@ -74,6 +89,24 @@ export default function Player() {
     [course, activeId],
   )
 
+  /* Paid content sits apart from the public course and is fetched as it is
+     opened. Free lectures, and courses saved before the split, carry theirs
+     inline. */
+  const canOpen = accessible.has(activeId)
+  useEffect(() => {
+    if (!courseId || !activeId || !canOpen) return
+    let alive = true
+    getLectureContent(courseId, activeId)
+      .catch(() => null)
+      .then((data) => alive && setContent({ lectureId: activeId, data }))
+    return () => {
+      alive = false
+    }
+  }, [courseId, activeId, canOpen])
+
+  const lecture: Lecture | null =
+    active && content?.lectureId === activeId ? { ...active.lecture, ...content.data } : null
+
   const completed = useMemo(
     () => new Set(enrollment?.completedLectureIds ?? []),
     [enrollment],
@@ -89,7 +122,13 @@ export default function Player() {
         toast('That lecture is locked. Buy it to unlock.', 'info')
         return
       }
-      setParams({ lecture: lecture.id }, { replace: true })
+      setParams(
+        (prev) => {
+          prev.set('lecture', lecture.id)
+          return prev
+        },
+        { replace: true },
+      )
       setSidebarOpen(false)
       if (enrollment) setLastLecture(enrollment.id, lecture.id)
     },
@@ -97,7 +136,7 @@ export default function Player() {
   )
 
   const toggleComplete = useCallback(
-    async (complete: boolean) => {
+    async (complete: boolean, advance = true) => {
       if (!enrollment || !course || !user || !activeId) return
       setSaving(true)
       try {
@@ -113,7 +152,7 @@ export default function Player() {
 
         if (result.justCompleted) {
           setCelebrate({ points: result.pointsEarned })
-        } else if (complete && nextLecture) {
+        } else if (complete && advance && nextLecture) {
           // Advance automatically so a finished video flows into the next one.
           setParams({ lecture: nextLecture.id }, { replace: true })
         }
@@ -158,23 +197,67 @@ export default function Player() {
   }
 
   const isDone = activeId ? completed.has(activeId) : false
+  /** Quizzes complete by passing and assignments by handing in. */
+  const isTask = active?.lecture.kind === 'quiz' || active?.lecture.kind === 'assignment'
+  // The profile above is the viewer's; work is only recorded for students.
+  const student = enrollment ? user : null
+  const finishTask = () => {
+    if (!isDone) toggleComplete(true, false)
+  }
+
+  function seek(lectureId: string, seconds: number) {
+    if (lectureId === activeId && videoRef.current) {
+      videoRef.current.currentTime = seconds
+      return
+    }
+    // The video player resumes from here once it opens.
+    localStorage.setItem(`lumen-position-${lectureId}`, String(seconds))
+    if (accessible.has(lectureId)) setParams({ lecture: lectureId, tab: 'notes' }, { replace: true })
+  }
 
   return (
     <div className="flex min-h-[calc(100dvh-4rem)] flex-col bg-ink lg:flex-row">
       {/* --------------------------------------------------------- Stage */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="relative w-full bg-black" style={{ aspectRatio: '16/9' }}>
-          {active ? (
-            <MediaPlayer
-              lecture={active.lecture}
-              onEnded={() => !isDone && toggleComplete(true)}
-            />
-          ) : (
-            <div className="flex size-full items-center justify-center text-zinc-500">
-              This course has no lectures yet.
-            </div>
-          )}
-        </div>
+        {lecture && isTask ? (
+          <div className="bg-white">
+            {lecture.kind === 'quiz' ? (
+              <QuizPlayer
+                key={lecture.id}
+                course={course}
+                lecture={lecture}
+                student={student}
+                onPassed={finishTask}
+              />
+            ) : (
+              <AssignmentPanel
+                key={lecture.id}
+                course={course}
+                lecture={lecture}
+                student={student}
+                onSubmitted={finishTask}
+              />
+            )}
+          </div>
+        ) : (
+          <div className="relative w-full bg-black" style={{ aspectRatio: '16/9' }}>
+            {lecture ? (
+              <MediaPlayer
+                lecture={lecture}
+                videoRef={videoRef}
+                onEnded={() => !isDone && toggleComplete(true)}
+              />
+            ) : (
+              <div className="flex size-full items-center justify-center text-zinc-500">
+                {flat.length === 0 ? (
+                  'This course has no lectures yet.'
+                ) : (
+                  <Spinner className="size-7" />
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Controls */}
         <div className="border-b border-white/10 bg-ink-soft px-4 py-4 sm:px-6">
@@ -186,14 +269,9 @@ export default function Player() {
               <h1 className="mt-1 text-lg font-bold text-white sm:text-xl">
                 {active?.lecture.title ?? course.title}
               </h1>
-              {active?.lecture.description && (
-                <p className="mt-1.5 max-w-2xl text-sm text-zinc-400">
-                  {active.lecture.description}
-                </p>
-              )}
             </div>
 
-            {enrollment && (
+            {enrollment && canOpen && !isTask && (
               <Button
                 variant={isDone ? 'secondary' : 'primary'}
                 onClick={() => toggleComplete(!isDone)}
@@ -237,26 +315,28 @@ export default function Player() {
           </div>
         </div>
 
-        {/* Resources */}
-        {active && active.lecture.resources.length > 0 && (
-          <div className="border-b border-white/10 px-4 py-5 sm:px-6">
-            <h2 className="text-sm font-bold text-white">Resources for this lecture</h2>
-            <ul className="mt-3 flex flex-wrap gap-2">
-              {active.lecture.resources.map((r) => (
-                <li key={r.id}>
-                  <a
-                    href={r.url}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3.5 py-2 text-sm text-zinc-200 transition-colors hover:bg-white/20"
-                  >
-                    <Icon name="file" size={14} />
-                    {r.label}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
+        {lecture && (
+          <PlayerTabs
+            course={course}
+            lecture={lecture}
+            isStudent={student !== null}
+            tab={params.get('tab') ?? 'overview'}
+            onTab={(tab) =>
+              setParams(
+                (prev) => {
+                  prev.set('tab', tab)
+                  return prev
+                },
+                { replace: true },
+              )
+            }
+            getTime={() =>
+              lecture.kind === 'video' && videoRef.current
+                ? Math.floor(videoRef.current.currentTime)
+                : undefined
+            }
+            onSeek={seek}
+          />
         )}
 
         <div className="flex flex-wrap items-center gap-4 px-4 py-5 text-sm text-zinc-400 sm:px-6">

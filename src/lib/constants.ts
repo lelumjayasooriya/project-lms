@@ -1,6 +1,7 @@
-import type { Level, PlatformSettings } from './types'
+import type { LectureKind, Level, PlatformSettings } from './types'
 
-export const CATEGORIES = [
+/** Starting list only — admins edit the live one, read it from `settings.categories`. */
+const CATEGORIES = [
   'Development',
   'Design',
   'Business',
@@ -16,6 +17,15 @@ export const LEVELS: { value: Level; label: string }[] = [
   { value: 'intermediate', label: 'Intermediate' },
   { value: 'advanced', label: 'Advanced' },
 ]
+
+export const LECTURE_ICONS = {
+  video: 'play',
+  embed: 'play',
+  article: 'file',
+  resource: 'link',
+  quiz: 'question',
+  assignment: 'clipboard',
+} as const satisfies Record<LectureKind, string>
 
 export const LANGUAGES = [
   'English',
@@ -33,6 +43,12 @@ export const DEFAULT_SETTINGS: PlatformSettings = {
   pointsExpiryDays: 0,
   allowPrePurchaseMessaging: true,
   requireInstructorApproval: false,
+  paymentMode: 'manual',
+  paymentInstructions:
+    'Send your payment, then enter the reference below. Access opens once an administrator confirms it.',
+  platformFeePercent: 0,
+  categories: [...CATEGORIES],
+  banner: '',
   currency: 'USD',
   updatedAt: 0,
 }
@@ -47,6 +63,16 @@ export const COLLECTIONS = {
   messages: 'messages',
   reviews: 'reviews',
   settings: 'settings',
+  certificates: 'certificates',
+  quizAttempts: 'quizAttempts',
+  submissions: 'submissions',
+  questions: 'questions',
+  notes: 'notes',
+  announcements: 'announcements',
+  liveSessions: 'liveSessions',
+  coupons: 'coupons',
+  payouts: 'payouts',
+  notifications: 'notifications',
 } as const
 
 /** Where each role lands after signing in. */

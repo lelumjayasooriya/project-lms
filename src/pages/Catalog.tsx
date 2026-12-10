@@ -3,8 +3,9 @@ import { Link, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Course, Level } from '../lib/types'
 import { applyFilters, listPublicCourses, suggest, type SortKey } from '../services/courses'
-import { CATEGORIES, LEVELS } from '../lib/constants'
+import { LEVELS } from '../lib/constants'
 import { cn } from '../lib/utils'
+import { useAuth } from '../context/AuthContext'
 import { CourseCard } from '../components/course/CourseCard'
 import { Badge, Button, CardSkeleton, EmptyState, Input, Select } from '../components/ui'
 import { Icon } from '../components/ui/Icon'
@@ -19,6 +20,7 @@ const SORTS: { value: SortKey; label: string }[] = [
 
 export default function Catalog() {
   const [params, setParams] = useSearchParams()
+  const { settings } = useAuth()
   const [courses, setCourses] = useState<Course[]>([])
   const [loading, setLoading] = useState(true)
   const [showFilters, setShowFilters] = useState(false)
@@ -205,7 +207,7 @@ export default function Catalog() {
                 active={!category}
                 onClick={() => setParam('category', '')}
               />
-              {CATEGORIES.map((c) => (
+              {settings.categories.map((c) => (
                 <FilterOption
                   key={c}
                   label={c}

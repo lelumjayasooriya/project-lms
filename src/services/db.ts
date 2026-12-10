@@ -3,6 +3,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  query,
+  where,
   type DocumentData,
   type Query,
   type QueryDocumentSnapshot,
@@ -37,4 +39,15 @@ export function chunk<T>(items: T[], size = 30): T[][] {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
   return out
+}
+
+/** Every document matching all of `filters`, newest first. Sorting here avoids an index. */
+export async function listWhere<T extends { createdAt: number }>(
+  name: string,
+  filters: Record<string, string>,
+): Promise<T[]> {
+  const rows = await fetchAll<T>(
+    query(col(name), ...Object.entries(filters).map(([key, value]) => where(key, '==', value))),
+  )
+  return rows.sort((a, b) => b.createdAt - a.createdAt)
 }

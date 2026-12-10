@@ -6,7 +6,8 @@ rules_version = '2';
  * These are written against the queries the app actually issues. If you
  * tighten a rule, check the matching service in src/services/ first: a `list`
  * rule only passes when the *query* provably satisfies it, so a stricter rule
- * silently breaks the page rather than filtering it.
+ * silently breaks the page rather than filtering it. `npm run test:rules`
+ * covers the ones that guard money, points and paid content.
  *
  * BOOTSTRAP — creating the first admin:
  * The `users` create rule below refuses any document with role 'admin', so an
@@ -16,15 +17,13 @@ rules_version = '2';
  * account, with role: "admin". Every later admin can then be promoted from the
  * running app at /admin/users.
  *
- * KNOWN LIMIT — read this before shipping to real users:
- * This is a client-only app with no trusted server. Points are credited by the
- * browser (services/points.ts) and enrollments are created by the browser
- * (services/enrollments.ts), so a determined student can grant themselves
- * points or course access by calling the SDK directly from the console. Rules
- * constrain the *shape* of those writes, not the intent behind them. Closing
- * that hole requires moving purchase(), setLectureComplete() and adjustPoints()
- * into Cloud Functions and denying direct client writes to `pointsLedger`,
- * `transactions`, `enrollments`, and the `points` field on `users`.
+ * KNOWN LIMITS of having no trusted server:
+ * - Progress is self-reported. A student who owns a course can mark lectures
+ *   complete without watching them, which earns the certificate and its points.
+ * - Quizzes are graded in the browser, so an enrolled student can read the
+ *   answer key and can write their own score.
+ * - settings/platform.paymentMode == 'instant' lets any student enrol in
+ *   anything for nothing. It exists for demos.
  */
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -51,13 +50,13 @@ service cloud.firestore {
       return hasProfile() && me().role == role;
     }
 
-    function isAdmin() {
-      return hasRole('admin');
-    }
-
     /** Suspended accounts keep read access but lose the ability to write. */
     function isActive() {
       return hasProfile() && me().status != 'suspended';
+    }
+
+    function isAdmin() {
+      return hasRole('admin') && me().status != 'suspended';
     }
 
     /** True when an update touches nothing outside `keys`. */
@@ -65,71 +64,165 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
     }
 
-    function unchanged(key) {
-      return request.resource.data[key] == resource.data[key];
+    /** True when an update leaves every one of `keys` alone. */
+    function leaves(keys) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys);
+    }
+
+    function raisedBy(key) {
+      return request.resource.data[key] - resource.data[key];
+    }
+
+    /** A platform setting, or `fallback` — keep fallbacks equal to DEFAULT_SETTINGS. */
+    function setting(key, fallback) {
+      return exists(/databases/$(database)/documents/settings/platform)
+        ? get(/databases/$(database)/documents/settings/platform).data.get(key, fallback)
+        : fallback;
+    }
+
+    function courseData(courseId) {
+      return get(/databases/$(database)/documents/courses/$(courseId)).data;
+    }
+
+    function teaches(courseId) {
+      return hasRole('instructor') && isActive() && courseData(courseId).instructorId == uid();
+    }
+
+    function enrollmentOf(courseId) {
+      return /databases/$(database)/documents/enrollments/$(uid() + '__' + courseId);
+    }
+
+    function enrolled(courseId) {
+      return signedIn() && exists(enrollmentOf(courseId));
     }
 
     /* ------------------------------------------------------------- users */
-    // Public read: the instructor directory and course pages render author
-    // cards for signed-out visitors. This exposes the `email` field — if that
-    // matters to you, move email into a private subcollection.
+    // Instructors are public: the directory and course pages show them to
+    // signed-out visitors, email field included. Everyone else is visible one
+    // at a time to signed-in users (chat needs it) and listable only by admins.
     match /users/{userId} {
-      allow get, list: if true;
+      allow get: if signedIn() || resource.data.role == 'instructor';
+      allow list: if isAdmin() || resource.data.role == 'instructor';
 
-      // Self-registration never lands straight in an admin role. Admins may
-      // provision any account — /admin/users needs this.
+      // Self-registration never lands straight in an admin role, and cannot
+      // pick its own opening balance or skip instructor approval.
       allow create: if isAdmin()
                     || (signedIn()
                         && userId == uid()
-                        && request.resource.data.role in ['student', 'instructor']
-                        && request.resource.data.status in ['active', 'pending']
                         && request.resource.data.points is int
-                        && request.resource.data.points >= 0);
+                        && request.resource.data.points >= 0
+                        && ((request.resource.data.role == 'student'
+                             && request.resource.data.status == 'active'
+                             && request.resource.data.points <= setting('signupBonusPoints', 3))
+                            || (request.resource.data.role == 'instructor'
+                                && request.resource.data.points == 0
+                                && (request.resource.data.status == 'pending'
+                                    || (request.resource.data.status == 'active'
+                                        && !setting('requireInstructorApproval', false))))));
 
       // Owners edit their profile; role, email, status and join date are
-      // administrator territory. `points` stays writable by the owner because
-      // checkout and course completion adjust it from the client.
+      // administrator territory. They may spend points freely, but points only
+      // rise by one completion award, in the same batch that marks it claimed.
       allow update: if isAdmin()
                     || (isActive()
                         && userId == uid()
-                        && unchanged('role')
-                        && unchanged('email')
-                        && unchanged('status')
-                        && unchanged('createdAt'));
+                        && leaves(['role', 'email', 'status', 'createdAt'])
+                        && (leaves(['points']) || spendsPoints() || earnsCompletion()));
 
       allow delete: if isAdmin();
+
+      function spendsPoints() {
+        return request.resource.data.points is int
+          && request.resource.data.points >= 0
+          && request.resource.data.points < resource.data.points;
+      }
+
+      function earnsCompletion() {
+        let path = /databases/$(database)/documents/enrollments/$(request.resource.data.lastAward);
+        return raisedBy('points') == setting('pointsPerCompletion', 1)
+          && get(path).data.pointsAwarded == false
+          && getAfter(path).data.pointsAwarded == true
+          && getAfter(path).data.progress == 100
+          && getAfter(path).data.studentId == uid();
+      }
     }
 
     /* ----------------------------------------------------------- courses */
-    // Public read covers the catalog, course detail, and the instructor
-    // profile page. Note that InstructorProfile queries every course by
-    // instructorId and filters drafts client-side, so a published-only read
-    // rule would break that page. See the note at the bottom of this file.
     match /courses/{courseId} {
-      allow get, list: if true;
+      // `resource == null` lets a deleted course read as "not found" instead of
+      // as a permission error.
+      allow get: if resource == null
+                 || isPublic()
+                 || isAdmin()
+                 || (signedIn() && resource.data.instructorId == uid())
+                 || enrolled(courseId);
 
-      allow create: if isActive()
-                    && (isAdmin()
-                        || (hasRole('instructor')
-                            && request.resource.data.instructorId == uid()));
+      allow list: if isAdmin()
+                  || isPublic()
+                  || (signedIn() && resource.data.instructorId == uid());
+
+      allow create: if isAdmin()
+                    || (hasRole('instructor')
+                        && isActive()
+                        && request.resource.data.instructorId == uid()
+                        && request.resource.data.moderation == 'approved'
+                        && request.resource.data.featured == false
+                        && request.resource.data.ratingSum == 0
+                        && request.resource.data.ratingCount == 0
+                        && request.resource.data.enrollmentCount == 0
+                        && mayPublish());
 
       allow update: if isAdmin()
-                    // The owning instructor may edit anything on their course.
-                    || (isActive() && resource.data.instructorId == uid())
+                    // The owning instructor edits the course, not its standing.
+                    || (isActive()
+                        && resource.data.instructorId == uid()
+                        && leaves(['instructorId', 'moderation', 'featured', 'ratingSum',
+                                   'ratingCount', 'enrollmentCount', 'views'])
+                        && mayPublish())
                     // Anonymous view counter — bumpViews() in services/courses.ts.
-                    || touchesOnly(['views'])
+                    || (touchesOnly(['views']) && raisedBy('views') == 1)
                     // Denormalised aggregates written by checkout and reviews.
-                    || (isActive() && touchesOnly(['enrollmentCount', 'updatedAt']))
-                    || (isActive() && touchesOnly(['ratingSum', 'ratingCount', 'updatedAt']));
+                    || (isActive()
+                        && touchesOnly(['enrollmentCount', 'updatedAt'])
+                        && raisedBy('enrollmentCount') == 1)
+                    || (isActive()
+                        && touchesOnly(['ratingSum', 'ratingCount', 'updatedAt'])
+                        && raisedBy('ratingCount') == 1
+                        && raisedBy('ratingSum') >= 1
+                        && raisedBy('ratingSum') <= 5);
 
       allow delete: if isAdmin()
                     || (isActive() && resource.data.instructorId == uid());
+
+      function isPublic() {
+        return resource.data.status == 'published' && resource.data.moderation == 'approved';
+      }
+
+      function mayPublish() {
+        return request.resource.data.status != 'published' || me().status == 'active';
+      }
+
+      /* Paid lecture content: the videos, articles, files and quizzes. */
+      match /content/{lectureId} {
+        allow read: if isAdmin() || teaches(courseId) || bought();
+
+        // getAfter: a new course and its content arrive in one batch.
+        allow create, update: if isAdmin()
+                              || (isActive()
+                                  && getAfter(/databases/$(database)/documents/courses/$(courseId))
+                                       .data.instructorId == uid());
+
+        allow delete: if isAdmin() || teaches(courseId);
+
+        function bought() {
+          return enrolled(courseId)
+            && (get(enrollmentOf(courseId)).data.scope == 'full'
+                || lectureId in get(enrollmentOf(courseId)).data.lectureIds);
+        }
+      }
     }
 
     /* ------------------------------------------------------- enrollments */
-    // Readable by the student who owns it, the instructor teaching it, or an
-    // admin. Queries filtered by studentId or instructorId satisfy this;
-    // listEnrollmentsForCourse() only works for admins.
     match /enrollments/{enrollmentId} {
       allow read: if isAdmin()
                   || (signedIn() && resource.data.studentId == uid())
@@ -137,31 +230,85 @@ service cloud.firestore {
 
       allow create: if isAdmin()
                     || (isActive()
+                        && enrollmentId == uid() + '__' + request.resource.data.courseId
                         && request.resource.data.studentId == uid()
                         && request.resource.data.progress == 0
-                        && request.resource.data.pointsAwarded == false);
+                        && request.resource.data.completedLectureIds.size() == 0
+                        && request.resource.data.pointsAwarded == false
+                        && entitled());
 
-      // Students update their own progress; the student and course a row
-      // points at can never be swapped out from under it.
+      // Students update their own progress. Widening access is a purchase, and
+      // the completion award can be claimed but never un-claimed.
       allow update: if isAdmin()
                     || (isActive()
                         && resource.data.studentId == uid()
-                        && unchanged('studentId')
-                        && unchanged('courseId')
-                        && unchanged('instructorId'));
+                        && leaves(['studentId', 'courseId', 'courseTitle', 'instructorId'])
+                        && (resource.data.pointsAwarded == false
+                            || request.resource.data.pointsAwarded == true)
+                        && (leaves(['scope', 'lectureIds']) || entitled()));
 
       allow delete: if isAdmin();
+
+      /**
+       * What a student may take without an admin: a free course, or a whole
+       * course whose points price leaves their balance in the same batch.
+       * Everything else becomes a pending order.
+       */
+      function entitled() {
+        let course = courseData(request.resource.data.courseId);
+        return course.status == 'published'
+          && course.moderation == 'approved'
+          && request.resource.data.instructorId == course.instructorId
+          && request.resource.data.courseTitle == course.title
+          && (setting('paymentMode', 'manual') == 'instant'
+              || (request.resource.data.scope == 'full'
+                  && (course.price == 0 || paidInPoints(course.pointsPrice))));
+      }
+
+      function paidInPoints(cost) {
+        return cost is int
+          && getAfter(/databases/$(database)/documents/users/$(uid())).data.points
+             == me().points - cost;
+      }
+    }
+
+    /* ------------------------------------------------------ certificates */
+    // Public by link so anyone can verify one. Issued by the student's own
+    // browser, so every claim on it has to match their finished enrollment.
+    match /certificates/{enrollmentId} {
+      allow get: if true;
+
+      allow create: if isAdmin() || (isActive() && matchesEnrollment());
+
+      allow update, delete: if isAdmin();
+
+      function matchesEnrollment() {
+        let e = getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId)).data;
+        return e.studentId == uid()
+          && e.progress == 100
+          && request.resource.data.certificateId == e.certificateId
+          && request.resource.data.studentName == e.studentName
+          && request.resource.data.courseId == e.courseId
+          && request.resource.data.courseTitle == e.courseTitle
+          && request.resource.data.instructorName == e.instructorName;
+      }
     }
 
     /* ------------------------------------------------------ transactions */
-    // Append-only ledger of sales. Nobody edits a transaction after the fact.
+    // The sales ledger. Students place pending orders; only an admin can make
+    // one count as money. Free and points orders settle themselves.
     match /transactions/{transactionId} {
       allow read: if isAdmin()
                   || (signedIn() && resource.data.studentId == uid())
                   || (signedIn() && resource.data.instructorId == uid());
 
       allow create: if isAdmin()
-                    || (isActive() && request.resource.data.studentId == uid());
+                    || (isActive()
+                        && request.resource.data.studentId == uid()
+                        && (request.resource.data.status == 'pending'
+                            || (request.resource.data.status == 'paid'
+                                && (request.resource.data.amount == 0
+                                    || setting('paymentMode', 'manual') == 'instant'))));
 
       allow update, delete: if isAdmin();
     }
@@ -174,7 +321,10 @@ service cloud.firestore {
                   || (signedIn() && resource.data.studentId == uid());
 
       allow create: if isAdmin()
-                    || (isActive() && request.resource.data.studentId == uid());
+                    || (isActive()
+                        && request.resource.data.studentId == uid()
+                        && request.resource.data.reason in
+                             ['course-completion', 'redemption', 'signup-bonus', 'expiry']);
 
       allow update, delete: if isAdmin();
     }
@@ -186,15 +336,18 @@ service cloud.firestore {
     match /reviews/{reviewId} {
       allow get, list: if true;
 
-      // Students review as themselves; admins may also write on their behalf
-      // (moderation fixes).
+      // The id pins one review per student per target, and course reviews are
+      // for people who took the course.
       allow create: if isAdmin()
                     || (isActive()
+                        && reviewId == uid() + '__' + request.resource.data.targetId
                         && request.resource.data.studentId == uid()
                         && request.resource.data.rating is int
                         && request.resource.data.rating >= 1
                         && request.resource.data.rating <= 5
-                        && request.resource.data.hidden == false);
+                        && request.resource.data.hidden == false
+                        && (request.resource.data.target == 'instructor'
+                            || enrolled(request.resource.data.targetId)));
 
       allow update: if isAdmin()
                     // The instructor being reviewed may only add a reply.
@@ -208,7 +361,11 @@ service cloud.firestore {
     /* ----------------------------------------------------- conversations */
     // Doc id is the sorted uid pair, so both sides resolve the same thread.
     match /conversations/{conversationId} {
-      allow read: if signedIn() && uid() in resource.data.participantIds;
+      // openConversation() reads the thread before creating it, so a missing
+      // document has to be readable.
+      allow get: if signedIn()
+                 && (resource == null || uid() in resource.data.participantIds);
+      allow list: if signedIn() && uid() in resource.data.participantIds;
 
       // A participant opens their own thread; an admin may create one for two
       // other people (support interventions).
@@ -223,7 +380,7 @@ service cloud.firestore {
       allow update: if isAdmin()
                     || (signedIn()
                         && uid() in resource.data.participantIds
-                        && unchanged('participantIds'));
+                        && leaves(['participantIds']));
 
       allow delete: if isAdmin();
     }
@@ -251,6 +408,157 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    /* ----------------------------------------------- quizzes, assignments */
+    match /quizAttempts/{attemptId} {
+      allow read: if isAdmin()
+                  || (signedIn() && resource.data.studentId == uid())
+                  || (signedIn() && resource.data.instructorId == uid());
+
+      allow create: if isActive()
+                    && request.resource.data.studentId == uid()
+                    && enrolled(request.resource.data.courseId)
+                    && request.resource.data.instructorId
+                         == courseData(request.resource.data.courseId).instructorId;
+
+      allow delete: if isAdmin();
+    }
+
+    match /submissions/{submissionId} {
+      // The player reads a submission before there is one.
+      allow get: if signedIn()
+                 && (resource == null
+                     || resource.data.studentId == uid()
+                     || resource.data.instructorId == uid()
+                     || isAdmin());
+      allow list: if isAdmin()
+                  || (signedIn() && resource.data.studentId == uid())
+                  || (signedIn() && resource.data.instructorId == uid());
+
+      allow create: if isActive()
+                    && submissionId == uid() + '__' + request.resource.data.lectureId
+                    && request.resource.data.studentId == uid()
+                    && request.resource.data.status == 'submitted'
+                    && !('grade' in request.resource.data)
+                    && enrolled(request.resource.data.courseId)
+                    && request.resource.data.instructorId
+                         == courseData(request.resource.data.courseId).instructorId;
+
+      // Students rework anything not yet graded; instructors grade.
+      allow update: if isActive()
+                    && ((resource.data.studentId == uid()
+                         && resource.data.status != 'graded'
+                         && request.resource.data.status == 'submitted'
+                         && touchesOnly(['text', 'fileUrl', 'status', 'updatedAt']))
+                        || (resource.data.instructorId == uid()
+                            && touchesOnly(['status', 'grade', 'feedback', 'updatedAt'])));
+
+      allow delete: if isAdmin();
+    }
+
+    /* ---------------------------------------------------- course community */
+    function inClass(courseId, instructorId) {
+      return signedIn() && (instructorId == uid() || isAdmin() || enrolled(courseId));
+    }
+
+    match /questions/{questionId} {
+      allow read: if inClass(resource.data.courseId, resource.data.instructorId);
+
+      allow create: if isActive()
+                    && request.resource.data.studentId == uid()
+                    && request.resource.data.answers.size() == 0
+                    && enrolled(request.resource.data.courseId)
+                    && request.resource.data.instructorId
+                         == courseData(request.resource.data.courseId).instructorId;
+
+      // Anyone in the class appends one answer, signed as themselves; only the
+      // asker or the instructor closes the question.
+      allow update: if isActive()
+                    && ((touchesOnly(['answers'])
+                         && inClass(resource.data.courseId, resource.data.instructorId)
+                         && appendsOwnAnswer(resource.data.answers, request.resource.data.answers))
+                        || (touchesOnly(['resolved'])
+                            && uid() in [resource.data.studentId, resource.data.instructorId]));
+
+      allow delete: if isAdmin()
+                    || (isActive()
+                        && uid() in [resource.data.studentId, resource.data.instructorId]);
+
+      function appendsOwnAnswer(before, after) {
+        return after.size() == before.size() + 1
+          && after.hasAll(before)
+          && after[before.size()].authorId == uid()
+          && after[before.size()].isInstructor == (resource.data.instructorId == uid());
+      }
+    }
+
+    match /notes/{noteId} {
+      allow read, delete: if signedIn() && resource.data.studentId == uid();
+      allow create: if isActive() && request.resource.data.studentId == uid();
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if inClass(resource.data.courseId, resource.data.instructorId);
+      allow create: if teaches(request.resource.data.courseId)
+                    && request.resource.data.instructorId == uid();
+      allow delete: if isAdmin() || (isActive() && resource.data.instructorId == uid());
+    }
+
+    match /liveSessions/{sessionId} {
+      allow read: if inClass(resource.data.courseId, resource.data.instructorId);
+      allow create: if teaches(request.resource.data.courseId)
+                    && request.resource.data.instructorId == uid();
+      allow delete: if isAdmin() || (isActive() && resource.data.instructorId == uid());
+    }
+
+    /* ------------------------------------------------------ coupons, payouts */
+    match /coupons/{code} {
+      // A code works if you know it; browsing them is for whoever made them.
+      allow get: if signedIn();
+      allow list: if isAdmin() || (signedIn() && resource.data.instructorId == uid());
+
+      allow create: if isAdmin()
+                    || (request.resource.data.instructorId == uid()
+                        && teaches(request.resource.data.courseId));
+
+      // Checkout counts a use; the owner switches it on and off.
+      allow update: if isAdmin()
+                    || (isActive()
+                        && resource.data.instructorId == uid()
+                        && touchesOnly(['active']))
+                    || (isActive() && touchesOnly(['uses']) && raisedBy('uses') == 1);
+
+      allow delete: if isAdmin() || (isActive() && resource.data.instructorId == uid());
+    }
+
+    match /payouts/{payoutId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.instructorId == uid());
+      allow create: if hasRole('instructor')
+                    && isActive()
+                    && request.resource.data.instructorId == uid()
+                    && request.resource.data.status == 'requested'
+                    && request.resource.data.amount is number
+                    && request.resource.data.amount > 0;
+      allow update, delete: if isAdmin();
+    }
+
+    /* ----------------------------------------------------- notifications */
+    match /notifications/{notificationId} {
+      allow read, delete: if signedIn() && resource.data.userId == uid();
+
+      // Anyone may notify anyone, so keep it short, signed, and unable to link
+      // off-site.
+      allow create: if isActive()
+                    && request.resource.data.fromId == uid()
+                    && request.resource.data.read == false
+                    && request.resource.data.title.size() <= 120
+                    && request.resource.data.body.size() <= 300
+                    && request.resource.data.link.matches('/[^/].*');
+
+      allow update: if signedIn()
+                    && resource.data.userId == uid()
+                    && touchesOnly(['read']);
+    }
+
     /* ---------------------------------------------------------- settings */
     // AuthContext watches this before anyone signs in, so it must be public.
     match /settings/{document} {
@@ -264,26 +572,3 @@ service cloud.firestore {
     }
   }
 }
-
-/**
- * OPTIONAL HARDENING — hide unpublished courses from the public.
- *
- * Replace the `courses` read rule with:
- *
- *   allow get, list: if resource.data.status == 'published'
- *                       && resource.data.moderation == 'approved'
- *                    || isAdmin()
- *                    || (signedIn() && resource.data.instructorId == uid());
- *
- * That change requires one edit in src/services/courses.ts, because
- * listCoursesByInstructor() currently fetches drafts and filters them in
- * memory. Push the filter into the query so it satisfies the rule:
- *
- *   const constraints = [where('instructorId', '==', instructorId)]
- *   if (onlyPublic) {
- *     constraints.push(where('status', '==', 'published'))
- *     constraints.push(where('moderation', '==', 'approved'))
- *   }
- *
- * Without that edit the public instructor profile page returns nothing.
- */

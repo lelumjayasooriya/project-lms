@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import type { Transaction } from '../../lib/types'
 import { listTransactionsForStudent } from '../../services/enrollments'
 import { useAuth } from '../../context/AuthContext'
-import { formatDate, formatMoney } from '../../lib/utils'
+import { formatDate, formatMoney, isPaid } from '../../lib/utils'
 import { PageHeader } from '../../components/layout/Shell'
 import { Badge, ButtonLink, Card, EmptyState, PageLoader, Stat } from '../../components/ui'
 import { Icon } from '../../components/ui/Icon'
@@ -26,8 +26,9 @@ export default function Purchases() {
   }, [user])
 
   const totals = useMemo(() => {
-    const money = transactions.reduce((s, t) => s + t.amount, 0)
-    const points = transactions.reduce((s, t) => s + t.points, 0)
+    const paid = transactions.filter(isPaid)
+    const money = paid.reduce((s, t) => s + t.amount, 0)
+    const points = paid.reduce((s, t) => s + t.points, 0)
     return { money, points }
   }, [transactions])
 
@@ -74,6 +75,16 @@ export default function Purchases() {
                     {t.instructorName} · {formatDate(t.createdAt)}
                   </p>
                 </div>
+
+                {!isPaid(t) && (
+                  <Badge tone={t.status === 'pending' ? 'brand' : 'outline'}>
+                    {t.status === 'pending'
+                      ? 'Awaiting approval'
+                      : t.status === 'refunded'
+                        ? 'Refunded'
+                        : 'Declined'}
+                  </Badge>
+                )}
 
                 <Badge tone={t.scope === 'full' ? 'neutral' : 'outline'}>
                   {t.scope === 'full' ? 'Full course' : `${t.lectureIds.length} lectures`}

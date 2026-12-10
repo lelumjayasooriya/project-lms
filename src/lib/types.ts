@@ -25,10 +25,38 @@ export interface UserProfile {
   website?: string
   /** Student-only: current redeemable loyalty balance. */
   points: number
+  /** Student-only: saved course ids. */
+  wishlist?: string[]
+  /** Student-only: consecutive days with a completed lecture, and the last such day (YYYY-MM-DD). */
+  streakDays?: number
+  lastActiveDay?: string
   createdAt: number
 }
 
-export type LectureKind = 'video' | 'embed' | 'article' | 'resource'
+export type LectureKind = 'video' | 'embed' | 'article' | 'resource' | 'quiz' | 'assignment'
+
+export interface QuizQuestion {
+  id: string
+  text: string
+  type: 'single' | 'multiple' | 'text'
+  /** The choices, or for 'text' questions the accepted answers. */
+  options: string[]
+  /** Indexes into `options`. Unused for 'text'. */
+  correct: number[]
+  explanation?: string
+}
+
+export interface Quiz {
+  passPercent: number
+  /** 0 means unlimited. */
+  maxAttempts: number
+  /** 0 means untimed. */
+  timeLimitMinutes: number
+  questions: QuizQuestion[]
+}
+
+/** Chosen option indexes, or the typed text. */
+export type QuizAnswer = number[] | string
 
 export interface LectureResource {
   id: string
@@ -46,6 +74,7 @@ export interface Lecture {
   /** Rich text / markdown-ish body for `article` lectures. */
   body?: string
   imageUrl?: string
+  quiz?: Quiz
   durationMinutes: number
   resources: LectureResource[]
   /** Free lectures are previewable by anyone and never charged. */
@@ -55,6 +84,15 @@ export interface Lecture {
   /** Loyalty cost for this single lecture. null means not redeemable. */
   pointsPrice: number | null
 }
+
+/**
+ * The part of a lecture worth paying for. For anything but free previews it is
+ * stored at courses/{id}/content/{lectureId}, which only buyers can read.
+ */
+export type LectureContent = Pick<
+  Lecture,
+  'contentUrl' | 'body' | 'imageUrl' | 'quiz' | 'resources'
+>
 
 export interface Section {
   id: string
@@ -125,6 +163,7 @@ export interface Enrollment {
 }
 
 export type PaymentMethod = 'money' | 'points'
+export type OrderStatus = 'pending' | 'paid' | 'rejected' | 'refunded'
 
 export interface Transaction {
   id: string
@@ -141,6 +180,14 @@ export interface Transaction {
   points: number
   scope: 'full' | 'partial'
   lectureIds: string[]
+  /** Missing on orders placed before approvals existed — treat those as paid. */
+  status?: OrderStatus
+  couponCode?: string
+  /** Bank reference or similar, typed by the student for the approver. */
+  reference?: string
+  receiptUrl?: string
+  /** Platform commission, frozen when the order is paid. */
+  feePercent?: number
   createdAt: number
 }
 
@@ -149,6 +196,8 @@ export type PointsReason =
   | 'redemption'
   | 'admin-adjustment'
   | 'signup-bonus'
+  | 'expiry'
+  | 'refund'
 
 export interface PointsEntry {
   id: string
@@ -220,11 +269,160 @@ export interface PlatformSettings {
   allowPrePurchaseMessaging: boolean
   /** New instructor accounts land in 'pending' and cannot publish until approved. */
   requireInstructorApproval: boolean
+  /**
+   * 'manual' parks paid orders until an admin approves them. 'instant' grants
+   * access without any payment and is only meant for demos.
+   */
+  paymentMode: 'manual' | 'instant'
+  /** Shown at checkout while paymentMode is 'manual'. */
+  paymentInstructions: string
+  platformFeePercent: number
+  categories: string[]
+  /** Site-wide notice above the navbar. Empty hides it. */
+  banner: string
   currency: string
   updatedAt: number
 }
 
-export interface TypingSignal {
+/** Public, immutable proof of completion. Shares its id with the enrollment. */
+export interface Certificate {
+  id: string
+  certificateId: string
+  studentName: string
+  courseId: string
+  courseTitle: string
+  instructorName: string
+  completedAt: number
+}
+
+export interface QuizAttempt {
+  id: string
+  studentId: string
+  studentName: string
+  courseId: string
+  courseTitle: string
+  instructorId: string
+  lectureId: string
+  lectureTitle: string
+  score: number
+  passed: boolean
+  createdAt: number
+}
+
+/** One per student↔assignment pair; resubmitting replaces it. */
+export interface Submission {
+  id: string
+  studentId: string
+  studentName: string
+  courseId: string
+  courseTitle: string
+  instructorId: string
+  lectureId: string
+  lectureTitle: string
+  text: string
+  fileUrl: string
+  status: 'submitted' | 'graded' | 'returned'
+  /** 0–100, set by the instructor. */
+  grade?: number
+  feedback?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface Answer {
+  id: string
+  authorId: string
+  authorName: string
+  isInstructor: boolean
+  text: string
+  createdAt: number
+}
+
+export interface Question {
+  id: string
+  courseId: string
+  courseTitle: string
+  instructorId: string
+  lectureId: string
+  lectureTitle: string
+  studentId: string
+  studentName: string
+  text: string
+  answers: Answer[]
+  resolved: boolean
+  createdAt: number
+}
+
+export interface Note {
+  id: string
+  studentId: string
+  courseId: string
+  lectureId: string
+  text: string
+  /** Playback position in seconds, for uploaded videos. */
+  at?: number
+  createdAt: number
+}
+
+export interface Announcement {
+  id: string
+  courseId: string
+  courseTitle: string
+  instructorId: string
+  instructorName: string
+  title: string
+  body: string
+  createdAt: number
+}
+
+export interface LiveSession {
+  id: string
+  courseId: string
+  courseTitle: string
+  instructorId: string
+  instructorName: string
+  title: string
+  url: string
+  startsAt: number
+  durationMinutes: number
+  createdAt: number
+}
+
+/** Document id is the uppercased code. */
+export interface Coupon {
+  id: string
+  percentOff: number
+  /** Empty means every course. */
+  courseId: string
+  courseTitle: string
+  instructorId: string
+  active: boolean
+  /** 0 means never / unlimited. */
+  expiresAt: number
+  maxUses: number
+  uses: number
+  createdAt: number
+}
+
+export interface Payout {
+  id: string
+  instructorId: string
+  instructorName: string
+  amount: number
+  /** Where to send the money, as typed by the instructor. */
+  details: string
+  status: 'requested' | 'paid' | 'rejected'
+  createdAt: number
+}
+
+export interface Notification {
+  id: string
   userId: string
-  at: number
+  fromId: string
+  title: string
+  body: string
+  /** In-app path. */
+  link: string
+  read: boolean
+  createdAt: number
 }

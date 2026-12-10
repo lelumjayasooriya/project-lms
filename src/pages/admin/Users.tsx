@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import type { AccountStatus, Role, UserProfile } from '../../lib/types'
-import { deleteUserProfile, listAllUsers, setUserStatus } from '../../services/users'
+import { deleteUserProfile, listAllUsers, setUserRole, setUserStatus } from '../../services/users'
 import { adjustPoints } from '../../services/points'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
@@ -39,6 +39,7 @@ export default function AdminUsers() {
   const [busyId, setBusyId] = useState('')
   const [pointsTarget, setPointsTarget] = useState<UserProfile | null>(null)
   const [removeTarget, setRemoveTarget] = useState<UserProfile | null>(null)
+  const [roleChange, setRoleChange] = useState<{ user: UserProfile; role: Role } | null>(null)
 
   const role = (params.get('role') ?? '') as Role | ''
   const status = (params.get('status') ?? '') as AccountStatus | ''
@@ -99,6 +100,20 @@ export default function AdminUsers() {
       toast('Could not update that account.', 'error')
     } finally {
       setBusyId('')
+    }
+  }
+
+  async function changeRole({ user: target, role: next }: { user: UserProfile; role: Role }) {
+    setBusyId(target.id)
+    try {
+      await setUserRole(target.id, next)
+      setUsers((prev) => prev.map((u) => (u.id === target.id ? { ...u, role: next } : u)))
+      toast(`${target.name} is now ${next === 'student' ? 'a' : 'an'} ${next}`, 'success')
+    } catch {
+      toast('Could not change that role.', 'error')
+    } finally {
+      setBusyId('')
+      setRoleChange(null)
     }
   }
 
@@ -195,9 +210,22 @@ export default function AdminUsers() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    <Badge tone="outline" className="capitalize">
-                      {u.role}
-                    </Badge>
+                    {isSelf ? (
+                      <Badge tone="outline" className="capitalize">
+                        {u.role}
+                      </Badge>
+                    ) : (
+                      <Select
+                        value={u.role}
+                        onChange={(e) => setRoleChange({ user: u, role: e.target.value as Role })}
+                        aria-label={`Role of ${u.name}`}
+                        className="w-32"
+                      >
+                        <option value="student">Student</option>
+                        <option value="instructor">Instructor</option>
+                        <option value="admin">Admin</option>
+                      </Select>
+                    )}
                     <Badge tone={STATUS_TONE[u.status]} className="capitalize">
                       {u.status}
                     </Badge>
@@ -268,6 +296,29 @@ export default function AdminUsers() {
           setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, points: balance } : u)))
         }
       />
+
+      <Modal open={roleChange !== null} onClose={() => setRoleChange(null)} title="Change this role?">
+        <p className="text-sm text-zinc-600">
+          <span className="font-semibold text-ink">{roleChange?.user.name}</span> will become{' '}
+          {roleChange?.role === 'admin'
+            ? 'an admin, with full control over every account, order and setting.'
+            : roleChange?.role === 'instructor'
+              ? 'an instructor, and lose access to the student area.'
+              : 'a student, and lose access to the courses they teach.'}
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setRoleChange(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            loading={busyId === roleChange?.user.id}
+            onClick={() => roleChange && changeRole(roleChange)}
+          >
+            Change role
+          </Button>
+        </div>
+      </Modal>
 
       <Modal
         open={Boolean(removeTarget)}

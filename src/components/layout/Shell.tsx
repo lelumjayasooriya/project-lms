@@ -6,6 +6,7 @@ import { PageLoader } from '../ui'
 import { Icon, type IconName } from '../ui/Icon'
 import { cn } from '../../lib/utils'
 import { useAuth } from '../../context/AuthContext'
+import { usePageTitle } from '../../lib/usePageTitle'
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -55,6 +56,9 @@ export interface NavItem {
 
 const STUDENT_NAV: NavItem[] = [
   { to: '/learn', label: 'My learning', icon: 'book', end: true },
+  { to: '/learn/schedule', label: 'Live classes', icon: 'calendar' },
+  { to: '/learn/grades', label: 'Grades', icon: 'clipboard' },
+  { to: '/learn/wishlist', label: 'Wishlist', icon: 'heart' },
   { to: '/learn/instructors', label: 'My instructors', icon: 'users' },
   { to: '/learn/points', label: 'Loyalty points', icon: 'gift' },
   { to: '/learn/purchases', label: 'Purchases', icon: 'dollar' },
@@ -66,6 +70,11 @@ const INSTRUCTOR_NAV: NavItem[] = [
   { to: '/teach', label: 'Overview', icon: 'chart', end: true },
   { to: '/teach/courses', label: 'My courses', icon: 'book' },
   { to: '/teach/students', label: 'My students', icon: 'users' },
+  { to: '/teach/assessments', label: 'Assessments', icon: 'clipboard' },
+  { to: '/teach/questions', label: 'Q&A', icon: 'question' },
+  { to: '/teach/announcements', label: 'Announcements', icon: 'megaphone' },
+  { to: '/teach/live', label: 'Live classes', icon: 'calendar' },
+  { to: '/teach/coupons', label: 'Coupons', icon: 'tag' },
   { to: '/teach/earnings', label: 'Earnings', icon: 'dollar' },
   { to: '/teach/reviews', label: 'Reviews', icon: 'star' },
   { to: '/messages', label: 'Messages', icon: 'chat' },
@@ -75,9 +84,12 @@ const ADMIN_NAV: NavItem[] = [
   { to: '/admin', label: 'Analytics', icon: 'chart', end: true },
   { to: '/admin/users', label: 'Users', icon: 'users' },
   { to: '/admin/courses', label: 'Courses', icon: 'book' },
+  { to: '/admin/enrollments', label: 'Enrollments', icon: 'clipboard' },
+  { to: '/admin/transactions', label: 'Transactions', icon: 'dollar' },
+  { to: '/admin/payouts', label: 'Payouts', icon: 'card' },
+  { to: '/admin/coupons', label: 'Coupons', icon: 'tag' },
   { to: '/admin/reviews', label: 'Reviews', icon: 'star' },
   { to: '/admin/loyalty', label: 'Loyalty points', icon: 'gift' },
-  { to: '/admin/transactions', label: 'Transactions', icon: 'dollar' },
   { to: '/admin/settings', label: 'Settings', icon: 'settings' },
 ]
 
@@ -156,6 +168,8 @@ export function PageHeader({
   description?: string
   action?: React.ReactNode
 }) {
+  usePageTitle(title)
+
   return (
     <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
       <div>

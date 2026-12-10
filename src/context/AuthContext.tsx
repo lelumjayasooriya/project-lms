@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -16,11 +17,14 @@ import {
   AuthError,
   getProfile,
   signIn as svcSignIn,
+  signInWithGoogle as svcSignInWithGoogle,
   signOut as svcSignOut,
   signUp as svcSignUp,
   type SignUpInput,
 } from '../services/users'
 import { watchSettings } from '../services/settings'
+import { expirePoints } from '../services/points'
+import { setDefaultCurrency } from '../lib/utils'
 
 interface AuthValue {
   user: UserProfile | null
@@ -31,6 +35,7 @@ interface AuthValue {
   configError: string | null
   signIn: (email: string, password: string) => Promise<UserProfile | null>
   signUp: (input: SignUpInput) => Promise<UserProfile>
+  signInWithGoogle: (role: SignUpInput['role']) => Promise<UserProfile>
   signOut: () => Promise<void>
   refresh: () => Promise<void>
 }
@@ -43,7 +48,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS)
   const [configError, setConfigError] = useState<string | null>(null)
 
-  useEffect(() => watchSettings(setSettings), [])
+  useEffect(
+    () =>
+      watchSettings((next) => {
+        setDefaultCurrency(next.currency)
+        setSettings(next)
+      }),
+    [],
+  )
+
+  // Once per sign-in: the ref stops StrictMode's second run from debiting twice.
+  const expiredFor = useRef('')
+  useEffect(() => {
+    if (user?.role !== 'student' || !settings.pointsExpiryDays) return
+    if (expiredFor.current === user.id) return
+    expiredFor.current = user.id
+    expirePoints(user, settings.pointsExpiryDays).catch(() => {})
+  }, [user, settings.pointsExpiryDays])
 
   useEffect(() => {
     const stop = onAuthStateChanged(
@@ -83,7 +104,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return onSnapshot(
       doc(db, COLLECTIONS.users, user.id),
       (snap) => {
-        if (snap.exists()) setUser({ ...(snap.data() as object), id: snap.id } as UserProfile)
+        // A missing profile means an admin removed the account mid-session.
+        setUser(snap.exists() ? ({ ...snap.data(), id: snap.id } as UserProfile) : null)
       },
       () => {},
     )
@@ -117,6 +139,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return profile
   }, [])
 
+  const signInWithGoogle = useCallback(async (role: SignUpInput['role']) => {
+    const profile = await svcSignInWithGoogle(role)
+    setUser(profile)
+    setLoading(false)
+    return profile
+  }, [])
+
   const signOut = useCallback(async () => {
     await svcSignOut()
     setUser(null)
@@ -128,8 +157,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<AuthValue>(
-    () => ({ user, loading, settings, configError, signIn, signUp, signOut, refresh }),
-    [user, loading, settings, configError, signIn, signUp, signOut, refresh],
+    () => ({
+      user,
+      loading,
+      settings,
+      configError,
+      signIn,
+      signUp,
+      signInWithGoogle,
+      signOut,
+      refresh,
+    }),
+    [user, loading, settings, configError, signIn, signUp, signInWithGoogle, signOut, refresh],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

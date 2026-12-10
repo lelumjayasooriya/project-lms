@@ -1,11 +1,23 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { motion } from 'motion/react'
-import type { Transaction } from '../../lib/types'
+import type { Payout, Transaction } from '../../lib/types'
 import { listTransactionsForInstructor } from '../../services/enrollments'
+import { listPayouts, requestPayout } from '../../services/commerce'
 import { useAuth } from '../../context/AuthContext'
-import { formatDate, formatMoney } from '../../lib/utils'
+import { useToast } from '../../context/ToastContext'
+import { formatDate, formatMoney, payoutBalance } from '../../lib/utils'
 import { PageHeader } from '../../components/layout/Shell'
-import { Badge, Card, EmptyState, PageLoader, Stat } from '../../components/ui'
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  PageLoader,
+  Stat,
+  Textarea,
+} from '../../components/ui'
 import { Icon } from '../../components/ui/Icon'
 
 export default function Earnings() {
@@ -76,9 +88,9 @@ export default function Earnings() {
 
       <div className="mb-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label="Total earnings"
+          label="Total sales"
           value={formatMoney(summary.total, settings.currency)}
-          sub="all time"
+          sub="all time, before fees"
           accent
         />
         <Stat
@@ -93,6 +105,8 @@ export default function Earnings() {
           sub={`${summary.pointsRedemptions} paid with points`}
         />
       </div>
+
+      <Payouts transactions={transactions} />
 
       {monthly.length > 1 && (
         <Card className="mb-7">
@@ -163,5 +177,107 @@ export default function Earnings() {
         </Card>
       )}
     </>
+  )
+}
+
+function Payouts({ transactions }: { transactions: Transaction[] }) {
+  const { user, settings } = useAuth()
+  const { toast } = useToast()
+  const userId = user?.id
+  const [payouts, setPayouts] = useState<Payout[] | null>(null)
+  const [amount, setAmount] = useState('')
+  const [details, setDetails] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!userId) return
+    let alive = true
+    listPayouts(userId)
+      .then((list) => alive && setPayouts(list))
+      .catch(() => alive && toast('Could not load your payouts.', 'error'))
+    return () => {
+      alive = false
+    }
+  }, [userId, toast])
+
+  // Without the payouts the balance would be overstated, so show nothing.
+  if (!user || !payouts) return null
+  const instructor = user
+  const { net, available } = payoutBalance(transactions, payouts, settings.platformFeePercent)
+  const money = (n: number) => formatMoney(n, settings.currency)
+
+  async function request(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const saved = await requestPayout(instructor, Number(amount), details.trim())
+      setPayouts((prev) => [saved, ...(prev ?? [])])
+      setAmount('')
+      toast('Payout requested.', 'success')
+    } catch {
+      toast('Could not request that payout.', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card className="mb-7">
+      <h2 className="text-base font-bold text-ink">Payouts</h2>
+      <p className="mt-1 text-sm text-zinc-600">
+        You have earned {money(net)}
+        {settings.platformFeePercent > 0 && ' after platform fees'}.{' '}
+        <strong className="text-ink">{money(available)}</strong> is ready to withdraw.
+      </p>
+
+      {available > 0 && (
+        <form onSubmit={request} className="mt-5 grid gap-4 sm:grid-cols-[10rem_1fr]">
+          <Field label="Amount" htmlFor="payout-amount" required>
+            <Input
+              id="payout-amount"
+              type="number"
+              min={0.01}
+              max={available}
+              step="0.01"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              required
+            />
+          </Field>
+          <Field label="Where should we send it?" htmlFor="payout-details" required>
+            <Textarea
+              id="payout-details"
+              rows={2}
+              className="min-h-0"
+              value={details}
+              onChange={(e) => setDetails(e.target.value)}
+              placeholder="Bank account, PayPal address…"
+              required
+            />
+          </Field>
+          <Button type="submit" loading={busy} className="sm:w-fit">
+            Request payout
+          </Button>
+        </form>
+      )}
+
+      {payouts.length > 0 && (
+        <ul className="mt-5 divide-y divide-zinc-200 border-t border-zinc-200">
+          {payouts.map((p) => (
+            <li key={p.id} className="flex items-center gap-4 py-3 text-sm">
+              <span className="font-bold tabular-nums text-ink">{money(p.amount)}</span>
+              <span className="flex-1 text-xs text-zinc-500">{formatDate(p.createdAt)}</span>
+              <Badge tone={p.status === 'paid' ? 'neutral' : 'outline'}>
+                {p.status === 'paid'
+                  ? 'Paid'
+                  : p.status === 'rejected'
+                    ? 'Declined'
+                    : 'Requested'}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   )
 }

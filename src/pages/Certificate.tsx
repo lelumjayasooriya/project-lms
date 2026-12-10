@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router'
 import { motion } from 'motion/react'
-import type { Course, Enrollment } from '../lib/types'
+import type { Certificate as CertificateRecord, Course, Enrollment } from '../lib/types'
 import { fetchOne } from '../services/db'
 import { getCourse } from '../services/courses'
+import { getCertificate, publishCertificate } from '../services/enrollments'
+import { usePageTitle } from '../lib/usePageTitle'
 import { COLLECTIONS } from '../lib/constants'
 import { formatDate, formatDuration, lectureCount, totalDuration } from '../lib/utils'
 import { Button, ButtonLink, PageLoader } from '../components/ui'
@@ -12,7 +14,7 @@ import { Logo } from '../components/layout/Logo'
 
 export default function Certificate() {
   const { enrollmentId } = useParams<{ enrollmentId: string }>()
-  const [enrollment, setEnrollment] = useState<Enrollment | null>(null)
+  const [certificate, setCertificate] = useState<CertificateRecord | null>(null)
   const [course, setCourse] = useState<Course | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -20,10 +22,17 @@ export default function Certificate() {
     if (!enrollmentId) return
     let alive = true
     ;(async () => {
-      const e = await fetchOne<Enrollment>(COLLECTIONS.enrollments, enrollmentId).catch(() => null)
+      let found = await getCertificate(enrollmentId).catch(() => null)
+      if (!found) {
+        // Only the student can read their enrollment, so this is their own visit.
+        const e = await fetchOne<Enrollment>(COLLECTIONS.enrollments, enrollmentId).catch(
+          () => null,
+        )
+        if (e?.progress === 100) found = await publishCertificate(e).catch(() => null)
+      }
       if (!alive) return
-      setEnrollment(e)
-      if (e) setCourse(await getCourse(e.courseId).catch(() => null))
+      setCertificate(found)
+      if (found) setCourse(await getCourse(found.courseId).catch(() => null))
       if (alive) setLoading(false)
     })()
     return () => {
@@ -31,9 +40,11 @@ export default function Certificate() {
     }
   }, [enrollmentId])
 
+  usePageTitle(certificate ? `Certificate — ${certificate.courseTitle}` : undefined)
+
   if (loading) return <PageLoader label="Loading certificate" />
 
-  if (!enrollment || enrollment.progress < 100) {
+  if (!certificate) {
     return (
       <div className="mx-auto max-w-xl px-4 py-24 text-center">
         <Icon name="award" size={40} className="mx-auto text-zinc-300" />
@@ -86,14 +97,14 @@ export default function Certificate() {
           <div className="mt-12 text-center">
             <p className="text-sm text-zinc-500">This certifies that</p>
             <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-ink sm:text-5xl">
-              {enrollment.studentName}
+              {certificate.studentName}
             </h1>
 
             <div className="mx-auto mt-6 h-px w-24 bg-brand" aria-hidden />
 
             <p className="mt-6 text-sm text-zinc-500">has successfully completed</p>
             <h2 className="mx-auto mt-3 max-w-2xl text-xl font-bold text-ink sm:text-2xl">
-              {enrollment.courseTitle}
+              {certificate.courseTitle}
             </h2>
 
             {course && (
@@ -107,12 +118,12 @@ export default function Certificate() {
           <div className="mt-14 grid gap-8 border-t border-zinc-200 pt-8 sm:grid-cols-3">
             <Detail
               label="Completed on"
-              value={formatDate(enrollment.completedAt ?? enrollment.updatedAt)}
+              value={formatDate(certificate.completedAt)}
             />
-            <Detail label="Instructor" value={enrollment.instructorName} />
+            <Detail label="Instructor" value={certificate.instructorName} />
             <Detail
               label="Certificate ID"
-              value={enrollment.certificateId ?? enrollment.id.slice(0, 14)}
+              value={certificate.certificateId}
               mono
             />
           </div>

@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "node --test tests/logic.test.ts",
+    "test:rules": "npx firebase-tools@14 emulators:exec --only firestore --project demo-lumen \"node --test tests/rules.test.mjs\"",
+    "emulators": "npx firebase-tools@14 emulators:start --only auth,firestore --project demo-lumen",
     "preview": "vite preview"
   },
   "dependencies": {

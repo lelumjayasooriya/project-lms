@@ -127,7 +127,7 @@ export default function InstructorDashboard() {
 
       <div className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label="Total earnings"
+          label="Total sales"
           value={formatMoney(stats.revenue, settings.currency)}
           sub={`${transactions.length} orders`}
           accent

@@ -2,17 +2,18 @@ import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useAuth } from '../../context/AuthContext'
 import { AuthError } from '../../services/users'
-import { CATEGORIES, HOME_FOR_ROLE } from '../../lib/constants'
+import { HOME_FOR_ROLE } from '../../lib/constants'
 import { cn } from '../../lib/utils'
 import { AuthLayout } from './AuthLayout'
 import { Button, Field, Input, Textarea } from '../../components/ui'
+import { GoogleButton } from './GoogleButton'
 import { PasswordInput } from './PasswordInput'
 import { Icon } from '../../components/ui/Icon'
 
 type Role = 'student' | 'instructor'
 
 export default function Signup() {
-  const { signUp, settings } = useAuth()
+  const { signUp, signInWithGoogle, settings } = useAuth()
   const navigate = useNavigate()
   const [params] = useSearchParams()
 
@@ -56,6 +57,16 @@ export default function Signup() {
       setError(err instanceof AuthError ? err.message : 'Could not create your account.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function google() {
+    setError('')
+    try {
+      const profile = await signInWithGoogle(role)
+      navigate(HOME_FOR_ROLE[profile.role], { replace: true })
+    } catch (err) {
+      setError(err instanceof AuthError ? err.message : 'Could not create your account.')
     }
   }
 
@@ -162,7 +173,7 @@ export default function Signup() {
 
             <Field label="Areas of expertise" hint="Helps students find you in the directory.">
               <div className="flex flex-wrap gap-2">
-                {CATEGORIES.map((c) => (
+                {settings.categories.map((c) => (
                   <button
                     key={c}
                     type="button"
@@ -194,8 +205,18 @@ export default function Signup() {
           Create account
         </Button>
 
+        <GoogleButton onClick={google} />
+
         <p className="text-center text-xs text-zinc-500">
-          By signing up you agree to our Terms of Service and Privacy Policy.
+          By signing up you agree to our{' '}
+          <Link to="/terms" className="underline hover:text-ink">
+            Terms of Service
+          </Link>{' '}
+          and{' '}
+          <Link to="/privacy" className="underline hover:text-ink">
+            Privacy Policy
+          </Link>
+          .
         </p>
       </form>
     </AuthLayout>

@@ -18,7 +18,7 @@ export function MediaUpload({
 }: {
   value: string
   onChange: (url: string) => void
-  kind?: 'image' | 'video'
+  kind?: 'image' | 'video' | 'file'
   label: string
   hint?: string
 }) {
@@ -32,7 +32,7 @@ export function MediaUpload({
     setError('')
     setProgress(0)
     try {
-      const result = await uploadToCloudinary(file, kind, setProgress)
+      const result = await uploadToCloudinary(file, kind === 'file' ? 'raw' : kind, setProgress)
       onChange(result.url)
     } catch (e) {
       // Operator detail (usually a missing unsigned upload preset) goes to the
@@ -69,6 +69,15 @@ export function MediaUpload({
         <div className="relative overflow-hidden rounded-xl border border-zinc-200 bg-paper-sunk">
           {kind === 'image' ? (
             <img src={value} alt="" className="aspect-video w-full object-cover" />
+          ) : kind === 'file' ? (
+            <a
+              href={value}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="block truncate py-3 pl-4 pr-12 text-sm font-semibold text-brand hover:underline"
+            >
+              {value}
+            </a>
           ) : value.includes('res.cloudinary.com') ? (
             <video src={value} controls className="aspect-video w-full bg-black" />
           ) : (
@@ -94,7 +103,9 @@ export function MediaUpload({
           placeholder={
             kind === 'video'
               ? 'https://www.youtube.com/watch?v=… or any video URL'
-              : 'https://…/image.jpg'
+              : kind === 'file'
+                ? 'https://…'
+                : 'https://…/image.jpg'
           }
         />
       ) : (
@@ -102,7 +113,7 @@ export function MediaUpload({
           <input
             ref={inputRef}
             type="file"
-            accept={kind === 'image' ? 'image/*' : 'video/*'}
+            accept={kind === 'file' ? undefined : `${kind}/*`}
             className="hidden"
             onChange={(e) => handleFile(e.target.files?.[0])}
           />
@@ -124,8 +135,8 @@ export function MediaUpload({
               fullWidth
               onClick={() => inputRef.current?.click()}
             >
-              <Icon name={kind === 'image' ? 'image' : 'play'} size={15} />
-              Choose {kind === 'image' ? 'an image' : 'a video'}
+              <Icon name={kind === 'image' ? 'image' : kind === 'file' ? 'file' : 'play'} size={15} />
+              Choose {kind === 'image' ? 'an image' : kind === 'file' ? 'a file' : 'a video'}
             </Button>
           )}
         </>

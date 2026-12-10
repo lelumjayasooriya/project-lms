@@ -67,7 +67,7 @@ export default function AdminReviews() {
   async function toggleHidden(review: Review) {
     setBusyId(review.id)
     try {
-      await setReviewHidden(review.id, !review.hidden)
+      await setReviewHidden(review, !review.hidden)
       setReviews((prev) =>
         prev.map((r) => (r.id === review.id ? { ...r, hidden: !review.hidden } : r)),
       )

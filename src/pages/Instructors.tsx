@@ -3,7 +3,7 @@ import type { Course, Review, UserProfile } from '../lib/types'
 import { listInstructors } from '../services/users'
 import { listPublicCourses } from '../services/courses'
 import { listAllReviews } from '../services/reviews'
-import { CATEGORIES } from '../lib/constants'
+import { useAuth } from '../context/AuthContext'
 import { InstructorCard, type InstructorStats } from '../components/instructor/InstructorCard'
 import { CardSkeleton, EmptyState, Input, Select } from '../components/ui'
 import { Icon } from '../components/ui/Icon'
@@ -11,6 +11,7 @@ import { Icon } from '../components/ui/Icon'
 type Sort = 'students' | 'rating' | 'courses' | 'name'
 
 export default function Instructors() {
+  const { settings } = useAuth()
   const [instructors, setInstructors] = useState<UserProfile[]>([])
   const [courses, setCourses] = useState<Course[]>([])
   const [reviews, setReviews] = useState<Review[]>([])
@@ -118,7 +119,7 @@ export default function Instructors() {
           aria-label="Filter by category"
         >
           <option value="">All categories</option>
-          {CATEGORIES.map((c) => (
+          {settings.categories.map((c) => (
             <option key={c} value={c}>
               {c}
             </option>

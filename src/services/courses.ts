@@ -1,20 +1,20 @@
 import {
-  addDoc,
+  collection,
   deleteDoc,
   doc,
-  documentId,
   increment,
   limit,
   orderBy,
   query,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore'
 import { db } from '../lib/firebase'
 import { COLLECTIONS } from '../lib/constants'
-import type { Course, Level } from '../lib/types'
+import type { Course, LectureContent, Level } from '../lib/types'
 import { chunk, col, fetchAll, fetchOne } from './db'
-import { averageRating, isPointsRedeemable } from '../lib/utils'
+import { averageRating, isPointsRedeemable, mergeContent, splitContent } from '../lib/utils'
 
 export type SortKey = 'popular' | 'newest' | 'rating' | 'price-asc' | 'price-desc'
 
@@ -56,23 +56,25 @@ export async function listCoursesByInstructor(
   instructorId: string,
   onlyPublic = false,
 ): Promise<Course[]> {
+  // The rules only let strangers list published courses, so the query must ask
+  // for exactly that.
   const courses = await fetchAll<Course>(
-    query(col(COLLECTIONS.courses), where('instructorId', '==', instructorId)),
+    query(
+      col(COLLECTIONS.courses),
+      where('instructorId', '==', instructorId),
+      ...(onlyPublic
+        ? [where('status', '==', 'published'), where('moderation', '==', 'approved')]
+        : []),
+    ),
   )
-  const visible = onlyPublic
-    ? courses.filter((c) => c.status === 'published' && c.moderation === 'approved')
-    : courses
-  return visible.sort((a, b) => b.createdAt - a.createdAt)
+  return courses.sort((a, b) => b.createdAt - a.createdAt)
 }
 
 export async function listCoursesByIds(ids: string[]): Promise<Course[]> {
-  if (!ids.length) return []
-  const groups = await Promise.all(
-    chunk([...new Set(ids)]).map((part) =>
-      fetchAll<Course>(query(col(COLLECTIONS.courses), where(documentId(), 'in', part))),
-    ),
-  )
-  return groups.flat()
+  // One read each rather than an `in` query: a single course that has since been
+  // hidden or deleted would make the rules reject the whole query.
+  const courses = await Promise.all([...new Set(ids)].map((id) => getCourse(id).catch(() => null)))
+  return courses.filter((c): c is Course => c !== null)
 }
 
 export async function listFeatured(max = 8): Promise<Course[]> {
@@ -80,6 +82,7 @@ export async function listFeatured(max = 8): Promise<Course[]> {
     query(
       col(COLLECTIONS.courses),
       where('status', '==', 'published'),
+      where('moderation', '==', 'approved'),
       where('featured', '==', true),
       limit(max),
     ),
@@ -134,8 +137,61 @@ export function applyFilters(courses: Course[], f: CatalogFilters): Course[] {
   return out
 }
 
-export async function createCourse(course: Omit<Course, 'id'>): Promise<string> {
-  const ref = await addDoc(col(COLLECTIONS.courses), course)
+const contentOf = (courseId: string) =>
+  collection(db, COLLECTIONS.courses, courseId, 'content')
+
+/** The locked part of one lecture. Rejects unless the viewer has bought it. */
+export function getLectureContent(courseId: string, lectureId: string) {
+  return fetchOne<LectureContent>(`${COLLECTIONS.courses}/${courseId}/content`, lectureId)
+}
+
+/** A course with its paid content folded back in, for its instructor to edit. */
+export async function getCourseForEditing(id: string): Promise<Course | null> {
+  const course = await getCourse(id)
+  if (!course) return null
+  const rows = await fetchAll<LectureContent & { id: string }>(query(contentOf(id)))
+  // `id` is the lecture's own id, so merging it back is harmless.
+  const content = Object.fromEntries(rows.map((row) => [row.id, row]))
+  return { ...course, sections: mergeContent(course.sections, content) }
+}
+
+/**
+ * Writes a course from the builder and returns its id. Paid content goes to
+ * the protected subcollection in the same batch as the public document.
+ */
+export async function saveCourse(course: Course): Promise<string> {
+  const ref = course.id ? doc(db, COLLECTIONS.courses, course.id) : doc(col(COLLECTIONS.courses))
+  const { id, instructorId, moderation, featured, ...edits } = course
+  const { ratingSum, ratingCount, enrollmentCount, views, ...body } = edits
+  const { sections, content } = splitContent(body.sections)
+  const batch = writeBatch(db)
+
+  if (id) {
+    // The fields left out belong to the admin or to live counters: what the
+    // builder loaded may be stale by now, and the rules refuse the write.
+    batch.update(ref, { ...body, sections })
+    const saved = await fetchAll<{ id: string }>(query(contentOf(id)))
+    for (const row of saved) {
+      if (!content[row.id]) batch.delete(doc(contentOf(id), row.id))
+    }
+  } else {
+    batch.set(ref, {
+      ...body,
+      sections,
+      instructorId,
+      moderation,
+      featured,
+      ratingSum,
+      ratingCount,
+      enrollmentCount,
+      views,
+    })
+  }
+
+  for (const [lectureId, data] of Object.entries(content)) {
+    batch.set(doc(contentOf(ref.id), lectureId), data)
+  }
+  await batch.commit()
   return ref.id
 }
 
@@ -145,6 +201,13 @@ export async function updateCourse(id: string, patch: Partial<Course>): Promise<
 }
 
 export async function deleteCourse(id: string): Promise<void> {
+  // Content first: once the course is gone nobody owns it, so nobody may delete it.
+  const rows = await fetchAll<{ id: string }>(query(contentOf(id)))
+  for (const part of chunk(rows, 400)) {
+    const batch = writeBatch(db)
+    part.forEach((row) => batch.delete(doc(contentOf(id), row.id)))
+    await batch.commit()
+  }
   await deleteDoc(doc(db, COLLECTIONS.courses, id))
 }
 

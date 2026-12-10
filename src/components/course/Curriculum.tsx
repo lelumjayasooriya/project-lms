@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Course, Lecture, Section } from '../../lib/types'
+import { LECTURE_ICONS } from '../../lib/constants'
 import { cn, formatDuration, formatMoney } from '../../lib/utils'
 import { Badge } from '../ui'
 import { Icon } from '../ui/Icon'
@@ -153,13 +154,6 @@ function LectureRow({
   selectMode: boolean
   showPrices?: boolean
 }) {
-  const kindIcon = {
-    video: 'play',
-    embed: 'play',
-    article: 'file',
-    resource: 'link',
-  } as const
-
   const body = (
     <>
       <span
@@ -173,7 +167,7 @@ function LectureRow({
       </span>
 
       <Icon
-        name={locked ? 'lock' : kindIcon[lecture.kind]}
+        name={locked ? 'lock' : LECTURE_ICONS[lecture.kind]}
         size={13}
         className={cn('shrink-0', locked ? 'text-zinc-400' : 'text-zinc-500')}
         filled={!locked && (lecture.kind === 'video' || lecture.kind === 'embed')}

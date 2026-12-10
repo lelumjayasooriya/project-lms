@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { PointsEntry, UserProfile } from '../../lib/types'
-import { adjustPoints, expiredPointsFor, listAllPoints } from '../../services/points'
+import { adjustPoints, listAllPoints } from '../../services/points'
 import { listAllUsers } from '../../services/users'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { cn, formatCompact, formatDate } from '../../lib/utils'
+import { cn, expiredPoints, formatCompact, formatDate } from '../../lib/utils'
 import { PageHeader } from '../../components/layout/Shell'
 import {
   Avatar,
@@ -28,6 +28,8 @@ const REASON_LABELS: Record<PointsEntry['reason'], string> = {
   redemption: 'Redeemed',
   'admin-adjustment': 'Admin adjustment',
   'signup-bonus': 'Welcome bonus',
+  expiry: 'Expired',
+  refund: 'Refunded',
 }
 
 export default function AdminLoyalty() {
@@ -61,9 +63,18 @@ export default function AdminLoyalty() {
     const issued = entries.filter((e) => e.delta > 0).reduce((s, e) => s + e.delta, 0)
     const redeemed = entries.filter((e) => e.delta < 0).reduce((s, e) => s + Math.abs(e.delta), 0)
     const outstanding = students.reduce((s, u) => s + u.points, 0)
-    const expiring = settings.pointsExpiryDays
-      ? expiredPointsFor(entries, settings.pointsExpiryDays)
-      : 0
+    const expiring = students.reduce(
+      (sum, u) =>
+        sum +
+        Math.min(
+          u.points,
+          expiredPoints(
+            entries.filter((e) => e.studentId === u.id),
+            settings.pointsExpiryDays,
+          ),
+        ),
+      0,
+    )
     return { issued, redeemed, outstanding, expiring }
   }, [entries, students, settings.pointsExpiryDays])
 

@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import type { Course, Enrollment, Review, Transaction, UserProfile } from '../../lib/types'
+import type { Course, Enrollment, Payout, Review, Transaction, UserProfile } from '../../lib/types'
 import { listAllUsers } from '../../services/users'
 import { listAllCourses } from '../../services/courses'
 import { listAllEnrollments, listAllTransactions } from '../../services/enrollments'
 import { listAllReviews } from '../../services/reviews'
+import { listPayouts } from '../../services/commerce'
 import { useAuth } from '../../context/AuthContext'
-import { averageRating, cn, formatCompact, formatMoney, formatRelative } from '../../lib/utils'
+import {
+  averageRating,
+  cn,
+  formatCompact,
+  formatMoney,
+  formatRelative,
+  isPaid,
+} from '../../lib/utils'
 import { PageHeader } from '../../components/layout/Shell'
 import { Avatar, Badge, ButtonLink, Card, PageLoader, Stars, Stat } from '../../components/ui'
 import { Icon } from '../../components/ui/Icon'
@@ -35,7 +43,10 @@ export default function AdminDashboard() {
   const [users, setUsers] = useState<UserProfile[]>([])
   const [courses, setCourses] = useState<Course[]>([])
   const [enrollments, setEnrollments] = useState<Enrollment[]>([])
+  /** Paid ones only; the rest are not revenue. */
   const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [pendingOrders, setPendingOrders] = useState(0)
+  const [pendingPayouts, setPendingPayouts] = useState(0)
   const [reviews, setReviews] = useState<Review[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -47,13 +58,16 @@ export default function AdminDashboard() {
       listAllEnrollments().catch(() => [] as Enrollment[]),
       listAllTransactions().catch(() => [] as Transaction[]),
       listAllReviews().catch(() => [] as Review[]),
+      listPayouts().catch(() => [] as Payout[]),
     ])
-      .then(([u, c, e, t, r]) => {
+      .then(([u, c, e, t, r, p]) => {
         if (!alive) return
         setUsers(u)
         setCourses(c)
         setEnrollments(e)
-        setTransactions(t)
+        setTransactions(t.filter(isPaid))
+        setPendingOrders(t.filter((x) => x.status === 'pending').length)
+        setPendingPayouts(p.filter((x) => x.status === 'requested').length)
         setReviews(r)
       })
       .finally(() => alive && setLoading(false))
@@ -178,8 +192,40 @@ export default function AdminDashboard() {
         description="Everything happening across Lumen at a glance."
       />
 
-      {(stats.pendingInstructors > 0 || pendingReviewCount > 0) && (
+      {(stats.pendingInstructors > 0 ||
+        pendingReviewCount > 0 ||
+        pendingOrders > 0 ||
+        pendingPayouts > 0) && (
         <div className="mb-7 flex flex-wrap gap-3">
+          {[
+            {
+              count: pendingOrders,
+              to: '/admin/transactions?status=pending',
+              label: 'order',
+              suffix: 'awaiting approval',
+            },
+            {
+              count: pendingPayouts,
+              to: '/admin/payouts',
+              label: 'payout',
+              suffix: 'requested',
+            },
+          ]
+            .filter((alert) => alert.count > 0)
+            .map((alert) => (
+              <Link
+                key={alert.to}
+                to={alert.to}
+                className="flex flex-1 items-center gap-3 rounded-card border border-brand-tint-strong bg-brand-tint px-5 py-4 transition-colors hover:bg-brand-tint-strong"
+              >
+                <Icon name="dollar" size={18} className="shrink-0 text-brand" />
+                <span className="text-sm font-semibold text-brand">
+                  {alert.count} {alert.label}
+                  {alert.count === 1 ? '' : 's'} {alert.suffix}
+                </span>
+                <Icon name="arrowRight" size={16} className="ml-auto shrink-0 text-brand" />
+              </Link>
+            ))}
           {stats.pendingInstructors > 0 && (
             <Link
               to="/admin/users?status=pending"
@@ -298,7 +344,7 @@ export default function AdminDashboard() {
               {topCourses.map(({ course, revenue }) => (
                 <li key={course.id} className="flex items-center gap-3 px-5 py-3.5">
                   <img
-                    src={course.thumbnailUrl}
+                    src={course.thumbnailUrl || undefined}
                     alt=""
                     loading="lazy"
                     className="hidden h-11 w-16 shrink-0 rounded-lg bg-paper-sunk object-cover sm:block"

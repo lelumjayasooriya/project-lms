@@ -5,10 +5,11 @@ import { AuthError } from '../../services/users'
 import { HOME_FOR_ROLE } from '../../lib/constants'
 import { AuthLayout } from './AuthLayout'
 import { Button, Field, Input } from '../../components/ui'
+import { GoogleButton } from './GoogleButton'
 import { PasswordInput } from './PasswordInput'
 
 export default function Login() {
-  const { signIn } = useAuth()
+  const { signIn, signInWithGoogle } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -34,6 +35,16 @@ export default function Login() {
       setError(err instanceof AuthError ? err.message : 'Could not sign you in.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function google() {
+    setError('')
+    try {
+      const profile = await signInWithGoogle('student')
+      navigate(from ?? HOME_FOR_ROLE[profile.role], { replace: true })
+    } catch (err) {
+      setError(err instanceof AuthError ? err.message : 'Could not sign you in.')
     }
   }
 
@@ -80,9 +91,17 @@ export default function Login() {
           />
         </Field>
 
+        <p className="text-right text-sm">
+          <Link to="/forgot-password" className="font-semibold text-brand hover:underline">
+            Forgot your password?
+          </Link>
+        </p>
+
         <Button type="submit" fullWidth size="lg" loading={busy}>
           Log in
         </Button>
+
+        <GoogleButton onClick={google} />
       </form>
     </AuthLayout>
   )

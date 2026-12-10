@@ -6,7 +6,7 @@ import { useToast } from '../../context/ToastContext'
 import { DEFAULT_SETTINGS } from '../../lib/constants'
 import { formatDate } from '../../lib/utils'
 import { PageHeader } from '../../components/layout/Shell'
-import { Button, Card, Field, Input, Select, Switch } from '../../components/ui'
+import { Button, Card, Field, Input, Select, Switch, Textarea } from '../../components/ui'
 import { Icon } from '../../components/ui/Icon'
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'INR', 'JPY', 'BRL', 'NGN', 'KES']
@@ -25,26 +25,27 @@ export default function AdminSettings() {
   }
 
   /** Non-negative integer, so a cleared field does not write NaN to Firestore. */
-  function setNumber(key: 'pointsPerCompletion' | 'signupBonusPoints' | 'pointsExpiryDays', raw: string) {
+  function setNumber(
+    key: 'pointsPerCompletion' | 'signupBonusPoints' | 'pointsExpiryDays' | 'platformFeePercent',
+    raw: string,
+  ) {
     const n = Math.max(0, Math.floor(Number(raw)))
     set(key, Number.isFinite(n) ? n : 0)
   }
 
   const dirty = (Object.keys(DEFAULT_SETTINGS) as (keyof PlatformSettings)[])
     .filter((k) => k !== 'updatedAt')
-    .some((k) => form[k] !== settings[k])
+    // Categories are an array, so compare by value.
+    .some((k) => JSON.stringify(form[k]) !== JSON.stringify(settings[k]))
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setSaving(true)
     try {
       await saveSettings({
-        pointsPerCompletion: form.pointsPerCompletion,
-        signupBonusPoints: form.signupBonusPoints,
-        pointsExpiryDays: form.pointsExpiryDays,
-        allowPrePurchaseMessaging: form.allowPrePurchaseMessaging,
-        requireInstructorApproval: form.requireInstructorApproval,
-        currency: form.currency,
+        ...form,
+        categories: [...new Set(form.categories.map((c) => c.trim()).filter(Boolean))],
+        platformFeePercent: Math.min(100, form.platformFeePercent),
       })
       toast('Platform settings saved', 'success')
     } catch {
@@ -128,6 +129,91 @@ export default function AdminSettings() {
                     </option>
                   ))}
                 </Select>
+              </Field>
+            </div>
+          </Card>
+
+          <Card>
+            <h2 className="text-lg font-bold text-ink">Payments</h2>
+            <p className="mt-1 mb-5 text-sm text-zinc-600">
+              How paid orders are handled, and what the platform keeps.
+            </p>
+
+            <div className="space-y-5">
+              <Field
+                label="Paid orders"
+                htmlFor="payment-mode"
+                hint={
+                  form.paymentMode === 'instant'
+                    ? 'Anyone can open any paid course without paying. For demos only.'
+                    : 'Orders wait on the Transactions page until you confirm the payment.'
+                }
+              >
+                <Select
+                  id="payment-mode"
+                  value={form.paymentMode}
+                  onChange={(e) =>
+                    set('paymentMode', e.target.value as PlatformSettings['paymentMode'])
+                  }
+                >
+                  <option value="manual">An admin approves each one</option>
+                  <option value="instant">Open instantly, no payment (demo)</option>
+                </Select>
+              </Field>
+
+              <Field
+                label="Payment instructions"
+                htmlFor="payment-instructions"
+                hint="Shown at checkout: your bank details, payment link, or who to contact."
+              >
+                <Textarea
+                  id="payment-instructions"
+                  rows={4}
+                  value={form.paymentInstructions}
+                  onChange={(e) => set('paymentInstructions', e.target.value)}
+                />
+              </Field>
+
+              <Field
+                label="Platform fee (%)"
+                htmlFor="platform-fee"
+                hint="Taken from each sale before instructors are paid."
+              >
+                <Input
+                  id="platform-fee"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={form.platformFeePercent}
+                  onChange={(e) => setNumber('platformFeePercent', e.target.value)}
+                />
+              </Field>
+            </div>
+          </Card>
+
+          <Card>
+            <h2 className="mb-5 text-lg font-bold text-ink">Site</h2>
+            <div className="space-y-5">
+              <Field
+                label="Site notice"
+                htmlFor="banner"
+                hint="Shown across the top of every page. Leave empty to hide it."
+              >
+                <Input
+                  id="banner"
+                  value={form.banner}
+                  onChange={(e) => set('banner', e.target.value)}
+                  maxLength={160}
+                />
+              </Field>
+
+              <Field label="Course categories" htmlFor="categories" hint="One per line.">
+                <Textarea
+                  id="categories"
+                  rows={8}
+                  value={form.categories.join('\n')}
+                  onChange={(e) => set('categories', e.target.value.split('\n'))}
+                />
               </Field>
             </div>
           </Card>

@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { useAuth } from '../../context/AuthContext'
 import { watchConversations, totalUnread } from '../../services/messages'
+import { watchNotifications } from '../../services/notifications'
 import { HOME_FOR_ROLE } from '../../lib/constants'
 import { cn } from '../../lib/utils'
 import { Avatar, Badge, ButtonLink } from '../ui'
@@ -15,12 +16,14 @@ const PUBLIC_LINKS = [
 ]
 
 export function Navbar() {
-  const { user, signOut } = useAuth()
+  const { user, settings, signOut } = useAuth()
+  const userId = user?.id
   const navigate = useNavigate()
   const location = useLocation()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [unread, setUnread] = useState(0)
+  const [alerts, setAlerts] = useState(0)
   const [scrolled, setScrolled] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -46,9 +49,14 @@ export function Navbar() {
   }, [location.pathname])
 
   useEffect(() => {
-    if (!user) return setUnread(0)
-    return watchConversations(user.id, (list) => setUnread(totalUnread(list, user.id)))
-  }, [user])
+    if (!userId) return setUnread(0)
+    return watchConversations(userId, (list) => setUnread(totalUnread(list, userId)))
+  }, [userId])
+
+  useEffect(() => {
+    if (!userId) return setAlerts(0)
+    return watchNotifications(userId, (list) => setAlerts(list.filter((n) => !n.read).length))
+  }, [userId])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -68,6 +76,12 @@ export function Navbar() {
 
   return (
     <>
+      {settings.banner && (
+        <p className="bg-ink px-4 py-2 text-center text-sm font-medium text-white print:hidden">
+          {settings.banner}
+        </p>
+      )}
+
       {/*
         Wrapping header: flat and full-width at the top of the page; once the
         page scrolls it detaches into a floating pill — inset from the edges,
@@ -133,18 +147,8 @@ export function Navbar() {
                 </Link>
               )}
 
-              <Link
-                to="/messages"
-                className="relative rounded-full p-2.5 text-ink-muted transition-colors hover:bg-paper-sunk hover:text-ink"
-                aria-label={unread ? `Messages, ${unread} unread` : 'Messages'}
-              >
-                <Icon name="chat" size={19} />
-                {unread > 0 && (
-                  <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[10px] font-bold text-white">
-                    {unread > 9 ? '9+' : unread}
-                  </span>
-                )}
-              </Link>
+              <BadgeLink to="/notifications" icon="bell" label="Notifications" count={alerts} />
+              <BadgeLink to="/messages" icon="chat" label="Messages" count={unread} />
 
               <div className="relative" ref={menuRef}>
                 <button
@@ -222,6 +226,33 @@ export function Navbar() {
 
       <MobileDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </>
+  )
+}
+
+function BadgeLink({
+  to,
+  icon,
+  label,
+  count,
+}: {
+  to: string
+  icon: 'bell' | 'chat'
+  label: string
+  count: number
+}) {
+  return (
+    <Link
+      to={to}
+      className="relative rounded-full p-2.5 text-ink-muted transition-colors hover:bg-paper-sunk hover:text-ink"
+      aria-label={count ? `${label}, ${count} unread` : label}
+    >
+      <Icon name={icon} size={19} />
+      {count > 0 && (
+        <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[10px] font-bold text-white">
+          {count > 9 ? '9+' : count}
+        </span>
+      )}
+    </Link>
   )
 }
 

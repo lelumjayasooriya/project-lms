@@ -14,6 +14,7 @@ import {
 } from '../../lib/utils'
 import { Badge, Progress, Stars } from '../ui'
 import { Icon } from '../ui/Icon'
+import { WishlistButton } from './WishlistButton'
 
 interface Props {
   course: Course
@@ -33,7 +34,7 @@ export function CourseCard({ course, progress, href, compact }: Props) {
     <motion.article
       whileHover={{ y: -4 }}
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-      className="group h-full"
+      className="group relative h-full"
     >
       <Link
         to={to}
@@ -145,6 +146,11 @@ export function CourseCard({ course, progress, href, compact }: Props) {
           )}
         </div>
       </Link>
+
+      {/* Outside the link: a button may not live inside an anchor. */}
+      {progress === undefined && course.status === 'published' && (
+        <WishlistButton courseId={course.id} className="absolute right-3 top-3" />
+      )}
     </motion.article>
   )
 }
